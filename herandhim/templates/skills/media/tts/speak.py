@@ -151,6 +151,46 @@ def tts_local(text: str, output: str) -> bool:
     return True
 
 
+def tts_edge(text: str, output: str, voice: str = "") -> bool:
+    """Synthesize natural neural speech (including Thai) via edge-tts."""
+    try:
+        import asyncio
+        from herandhim.core import tts as core_tts
+    except ImportError:
+        print("herandhim package not importable — edge TTS unavailable.", file=sys.stderr)
+        return False
+
+    if not core_tts.edge_available():
+        print("edge-tts not installed. Run: pip install edge-tts", file=sys.stderr)
+        return False
+
+    try:
+        if voice:
+            import edge_tts
+            async def _run_custom() -> bytes:
+                comm = edge_tts.Communicate(text, voice)
+                chunks: list[bytes] = []
+                async for ch in comm.stream():
+                    if isinstance(ch, dict) and ch.get("type") == "audio" and ch.get("data"):
+                        chunks.append(ch["data"])
+                return b"".join(chunks)
+            audio = asyncio.run(_run_custom())
+        else:
+            clip = asyncio.run(core_tts._synthesize_edge_async(text))
+            audio = clip.data
+        if not audio:
+            print("Edge TTS returned empty audio.", file=sys.stderr)
+            return False
+        os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
+        with open(output, "wb") as f:
+            f.write(audio)
+        print(f"Saved: {output} (Edge TTS, {len(audio) / 1024:.1f} KB)")
+        return True
+    except Exception as exc:
+        print(f"Edge TTS failed: {exc}", file=sys.stderr)
+        return False
+
+
 def tts_gtts(text: str, lang: str, slow: bool, output: str) -> bool:
     """Fallback TTS via gTTS."""
     try:
@@ -174,35 +214,47 @@ def _local_installed() -> bool:
 
 
 def _resolve_engine() -> str:
-    """Map ``tts.provider`` (auto/elevenlabs/local) onto a concrete engine,
+    """Map ``tts.provider`` (auto/elevenlabs/local/edge) onto a concrete engine,
     mirroring core.tts: key → ElevenLabs, else local when installed, else
-    gTTS as the documented last resort."""
+    edge when installed, else gTTS as the documented last resort."""
     provider = (_cfg("tts", "provider", env="HERANDHIM_TTS_PROVIDER") or "auto").lower()
-    if provider == "elevenlabs":
-        return "elevenlabs"
-    if provider == "local":
-        return "local"
+    if provider in ("elevenlabs", "local", "edge"):
+        return provider
     if _get_api_key():
         return "elevenlabs"
     if _local_installed():
         return "local"
+    try:
+        from herandhim.core import tts as core_tts
+        if core_tts.edge_available():
+            return "edge"
+    except ImportError:
+        pass
     return "gtts"
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Text-to-speech (ElevenLabs / local Piper / gTTS last resort)")
+        description="Text-to-speech (ElevenLabs / local Piper / Edge Neural / gTTS last resort)")
     parser.add_argument("text", help="Text to speak")
     parser.add_argument("--engine", default="auto",
-                        choices=["auto", "elevenlabs", "local", "gtts"],
+                        choices=["auto", "elevenlabs", "local", "edge", "gtts"],
                         help="auto (default) follows tts.provider in config")
     parser.add_argument("--voice", default="",
-                        help="ElevenLabs voice ID (default: elevenlabs.voiceId in config)")
+                        help="Voice ID/name (ElevenLabs or Edge)")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="ElevenLabs model ID")
-    parser.add_argument("--lang", default="zh", help="Language code for gTTS fallback")
+    parser.add_argument("--lang", default="", help="Language code for gTTS fallback (auto-detects th/zh)")
     parser.add_argument("--slow", action="store_true", help="Slow speech (gTTS only)")
     parser.add_argument("--output", "-o", default="voice.mp3", help="Output file path")
     args = parser.parse_args()
+
+    gtts_lang = args.lang
+    if not gtts_lang:
+        try:
+            from herandhim.core import tts as core_tts
+            gtts_lang = "th" if core_tts.is_thai_text(args.text) else "zh"
+        except ImportError:
+            gtts_lang = "zh"
 
     engine = _resolve_engine() if args.engine == "auto" else args.engine
 
@@ -212,15 +264,22 @@ def main():
             print("Falling back to local TTS...", file=sys.stderr)
             ok = tts_local(args.text, args.output)
         if not ok:
-            print("Falling back to gTTS...", file=sys.stderr)
-            tts_gtts(args.text, args.lang, args.slow, args.output)
+            print("Falling back to Edge/gTTS...", file=sys.stderr)
+            ok = tts_edge(args.text, args.output, args.voice)
+        if not ok:
+            tts_gtts(args.text, gtts_lang, args.slow, args.output)
     elif engine == "local":
         ok = tts_local(args.text, args.output)
         if not ok:
             print("Falling back to gTTS...", file=sys.stderr)
-            tts_gtts(args.text, args.lang, args.slow, args.output)
+            tts_gtts(args.text, gtts_lang, args.slow, args.output)
+    elif engine == "edge":
+        ok = tts_edge(args.text, args.output, args.voice)
+        if not ok:
+            print("Falling back to gTTS...", file=sys.stderr)
+            tts_gtts(args.text, gtts_lang, args.slow, args.output)
     else:
-        tts_gtts(args.text, args.lang, args.slow, args.output)
+        tts_gtts(args.text, gtts_lang, args.slow, args.output)
 
 
 if __name__ == "__main__":

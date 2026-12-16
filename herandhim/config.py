@@ -330,6 +330,25 @@ def proactive_d_reflection() -> bool:
     return get_bool("proactive", "dReflection", env="HERANDHIM_PROACTIVE_D_REFLECTION", default=True)
 
 
+def voice_surprise_enabled() -> bool:
+    """Whether emotional voice note surprises are enabled on special moments."""
+    return get_bool("tts", "voiceSurprise", env="HERANDHIM_VOICE_SURPRISE", default=True)
+
+
+def voice_surprise_cooldown_hours() -> float:
+    """Minimum hours between unprompted voice surprises per session (default 24h)."""
+    raw = get("tts", "voiceSurpriseCooldownHours", env="HERANDHIM_VOICE_SURPRISE_COOLDOWN_HOURS", default=24.0)
+    try:
+        return max(1.0, float(24.0 if raw is None else raw))
+    except (TypeError, ValueError):
+        return 24.0
+
+
+def voice_surprise_max_chars() -> int:
+    """Maximum text length eligible for an emotional voice note surprise (default 220)."""
+    return max(40, get_int("tts", "voiceSurpriseMaxChars", env="HERANDHIM_VOICE_SURPRISE_MAX_CHARS", default=220))
+
+
 # ── Web dashboard exposure ───────────────────────────────────────────────────
 #
 # The dashboard drives the agent, which can run shell commands and read the

@@ -521,6 +521,42 @@ class LineBot:
             messages.append({"type": "text", "text": caption.strip()[:LINE_MAX_TEXT_LEN]})
         return await self._send_reply_or_push(to, reply_token, messages)
 
+    async def send_voice_bytes(
+        self,
+        to: str,
+        data: bytes,
+        fmt: str,
+        *,
+        caption: str = "",
+        reply_token: str | None = None,
+        duration_ms: int | None = None,
+    ) -> bool:
+        """Send raw synthesized audio bytes as a LINE audio message (+ optional text)."""
+        if not self._public_base_url.startswith("https://") or not data:
+            return False
+
+        audio_data = bytes(data)
+        audio_fmt = (fmt or "mp3").lower().lstrip(".")
+        if audio_fmt in ("wav", "ogg"):
+            converted = _audio_to_m4a(audio_data, audio_fmt)
+            if converted:
+                audio_data = converted
+                audio_fmt = "m4a"
+            elif audio_fmt == "wav":
+                logger.warning("[LINE] TTS produced WAV and ffmpeg is missing; falling back to text")
+                return False
+
+        mime = _infer_audio_mime(audio_fmt)
+        token = self.media_store.register_bytes(audio_data, mime)
+        url = f"{self._public_base_url}/media/line/{token}"
+        dur = max(500, int(duration_ms or 5000))
+        messages: list[dict[str, Any]] = [
+            {"type": "audio", "originalContentUrl": url, "duration": dur}
+        ]
+        if caption and caption.strip():
+            messages.append({"type": "text", "text": caption.strip()[:LINE_MAX_TEXT_LEN]})
+        return await self._send_reply_or_push(to, reply_token, messages)
+
     async def send_voice(
         self,
         to: str,
@@ -546,27 +582,14 @@ class LineBot:
         else:
             data = bytes(voice)
 
-        if fmt in ("wav", "ogg"):
-            converted = _audio_to_m4a(data, fmt)
-            if converted:
-                data = converted
-                fmt = "m4a"
-            elif fmt == "wav":
-                return False
-
-        mime = _infer_audio_mime(fmt)
-        token = self.media_store.register_bytes(data, mime)
-        url = f"{self._public_base_url}/media/line/{token}"
-        messages: list[dict[str, Any]] = [
-            {
-                "type": "audio",
-                "originalContentUrl": url,
-                "duration": max(500, int(duration_ms or 5000)),
-            }
-        ]
-        if caption and caption.strip():
-            messages.append({"type": "text", "text": caption.strip()[:LINE_MAX_TEXT_LEN]})
-        return await self._send_reply_or_push(to, reply_token, messages)
+        return await self.send_voice_bytes(
+            to,
+            data,
+            fmt,
+            caption=caption,
+            reply_token=reply_token,
+            duration_ms=duration_ms,
+        )
 
     # ── Identity & user capture ──────────────────────────────────────────────
 
@@ -820,6 +843,13 @@ class LineBot:
                 f"Photo they sent me on {stamp[:10]}: {desc}",
                 key=f"their_photo_{stamp}",
             )
+            try:
+                from ..core.image_gen.photo_album import PhotoAlbum
+                url = str((image_part.get("image_url") or {}).get("url") or "")
+                if url.startswith("data:"):
+                    PhotoAlbum().add_user_photo_data_url(url, caption=desc)
+            except Exception:
+                pass
             logger.info("[LINE] remembered their photo: %s", desc[:60])
         except Exception as exc:
             logger.debug("[LINE] photo memory skipped: %s", exc)
@@ -880,34 +910,78 @@ class LineBot:
             if clip is None:
                 return False
 
-            data = clip.data
-            fmt = clip.format
-            if fmt == "wav":
-                converted = _audio_to_m4a(data, "wav")
-                if not converted:
-                    logger.warning(
-                        "[LINE] TTS produced WAV and ffmpeg is missing; falling back to text"
-                    )
-                    return False
-                data = converted
-                fmt = "m4a"
-            elif fmt == "ogg":
-                converted = _audio_to_m4a(data, "ogg")
-                if converted:
-                    data = converted
-                    fmt = "m4a"
-
-            mime = _infer_audio_mime(fmt)
-            token = self.media_store.register_bytes(data, mime)
-            url = f"{self._public_base_url}/media/line/{token}"
             duration_ms = max(1500, min(60000, len(speech) * 140))
-            return await self._send_reply_or_push(
+            return await self.send_voice_bytes(
                 target_id,
-                reply_token,
-                [{"type": "audio", "originalContentUrl": url, "duration": duration_ms}],
+                clip.data,
+                clip.format,
+                reply_token=reply_token,
+                duration_ms=duration_ms,
             )
         except Exception as exc:
             logger.warning("[LINE] Voice reply failed (%s); falling back to text", exc)
+            return False
+
+    async def _maybe_send_voice_surprise(
+        self,
+        target_id: str,
+        sid: str,
+        agent: Any,
+        text: str,
+        reply_token: str | None,
+        *,
+        user_text: str = "",
+    ) -> bool:
+        """Send a special-moment emotional Thai/multilingual voice note if eligible."""
+        if not self._public_base_url.startswith("https://"):
+            return False
+        try:
+            from ..core import safety as _safety
+            from ..core import timectx, tts
+
+            if user_text and _safety.detect_crisis(user_text):
+                return False
+
+            stage = "dating"
+            try:
+                stage = agent.memory.relationship.get_stage()
+            except Exception:
+                stage = "dating"
+
+            cur_dt = timectx.now_in_bot_tz()
+            flags_fn = getattr(agent, "is_special_voice_moment", None)
+            flags = flags_fn(now=cur_dt, user_text=user_text) if callable(flags_fn) else {}
+            decision = tts.evaluate_voice_surprise(
+                text,
+                session_id=sid,
+                hour=cur_dt.hour,
+                user_high_distress=bool(flags.get("user_high_distress", False)),
+                is_birthday=bool(flags.get("is_birthday", False)),
+                is_anniversary=bool(flags.get("is_anniversary", False)),
+                stage=stage,
+            )
+            if not decision.get("send_voice"):
+                return False
+
+            speech = str(decision.get("speech_text") or "").strip()
+            if not speech:
+                return False
+            clip = await tts.synthesize_async(speech)
+            if clip is None:
+                return False
+            duration_ms = max(1500, min(60000, len(speech) * 140))
+            sent = await self.send_voice_bytes(
+                target_id,
+                clip.data,
+                clip.format,
+                reply_token=reply_token,
+                duration_ms=duration_ms,
+            )
+            if sent:
+                tts.VoiceSurpriseLedger().record_sent(sid, reason=str(decision.get("reason") or ""))
+            return sent
+        except Exception as exc:
+            logger.debug("[LINE] Voice surprise skipped (%s); falling back to text", exc)
             return False
 
     async def _transcribe_audio_message(
@@ -1246,6 +1320,10 @@ class LineBot:
                 logger.debug("[LINE] Failed to enqueue delayed callback", exc_info=True)
 
         if reply_in_kind and await self._maybe_send_voice_reply(target_id, cleaned, reply_token):
+            return
+        if is_companion and not reply_in_kind and await self._maybe_send_voice_surprise(
+            target_id, sid, agent, cleaned, reply_token, user_text=user_text
+        ):
             return
 
         skip_imperfection = False

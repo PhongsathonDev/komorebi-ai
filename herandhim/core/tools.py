@@ -1291,6 +1291,10 @@ PERSONAL_DATE_TOOLS: list[dict] = [
                 "type": "boolean",
                 "description": "true for yearly dates (birthdays, anniversaries); false for one-offs (interview, flight).",
             },
+            "check_in_after": {
+                "type": "string",
+                "description": "Optional ISO datetime (YYYY-MM-DDTHH:MM:SS) to proactively follow up after an appointment/event.",
+            },
         },
         ["date", "label"],
     ),
@@ -1361,5 +1365,38 @@ BUCKET_LIST_TOOLS: list[dict] = [
             },
         },
         [],
+    ),
+]
+
+
+CO_EXPERIENCE_TOOLS: list[dict] = [
+    _fn(
+        "co_experience",
+        (
+            "Start, check, or stop a shared live activity together: "
+            "'start_focus' for body-doubling work/study buddy rounds (25-50 min quiet focus then check-in), "
+            "'start_watch' for watching a movie/show together, 'start_listen' for listening to music together, "
+            "'status' to check the current activity, or 'stop' to end it."
+        ),
+        {
+            "action": {
+                "type": "string",
+                "enum": ["start_focus", "start_watch", "start_listen", "status", "stop"],
+                "description": "Action to perform.",
+            },
+            "title": {
+                "type": "string",
+                "description": "Optional topic, show, or song/playlist title.",
+            },
+            "duration_minutes": {
+                "type": "integer",
+                "description": "Duration in minutes (25-50 recommended for focus; default 25).",
+            },
+            "notes": {
+                "type": "string",
+                "description": "Optional short note.",
+            },
+        },
+        ["action"],
     ),
 ]

@@ -38,15 +38,17 @@ jobs:
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import json
 import logging
 import os
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 
 if TYPE_CHECKING:
     from ..channels.line_bot import LineBot
@@ -88,6 +90,7 @@ class CronScheduler:
         self._jobs_path = jobs_path or _default_jobs_path()
         self._telegram_bot = telegram_bot
         self._line_bot = line_bot
+        self._proactive_messenger: Any = None
         self._timezone = timezone or "UTC"
         self._scheduler = AsyncIOScheduler(timezone=self._timezone)
         self._dynamic_jobs_lock = threading.Lock()
@@ -99,6 +102,58 @@ class CronScheduler:
     def set_line_bot(self, bot: "LineBot | None") -> None:
         """Late-bind the LINE bot (used when LINE starts alongside/after CronScheduler)."""
         self._line_bot = bot
+
+    def set_proactive_messenger(self, messenger: Any) -> None:
+        """Late-bind ProactiveMessenger for one-shot co-experience check-ins."""
+        self._proactive_messenger = messenger
+
+    def schedule_one_shot(
+        self,
+        job_id: str,
+        run_at: datetime,
+        callback: Any,
+        *,
+        kwargs: dict[str, Any] | None = None,
+    ) -> bool:
+        """Schedule a one-shot APScheduler DateTrigger job."""
+        try:
+            self._scheduler.add_job(
+                callback,
+                trigger=DateTrigger(run_date=run_at),
+                id=job_id,
+                kwargs=kwargs or {},
+                replace_existing=True,
+            )
+            return True
+        except Exception as exc:
+            logger.debug("[CronScheduler] schedule_one_shot %s failed: %s", job_id, exc)
+            return False
+
+    def schedule_co_experience_checkin(
+        self,
+        session_id: str,
+        run_at: datetime,
+    ) -> bool:
+        """Schedule a proactive gate tick right when a focus/co-experience timer finishes."""
+        pm = self._proactive_messenger
+        if pm is None or not session_id:
+            return False
+        if session_id.startswith("line:"):
+            channel = "line"
+            chat_id: int | str = session_id[len("line:"):]
+        elif session_id.startswith("telegram:"):
+            channel = "telegram"
+            raw_id = session_id[len("telegram:"):]
+            chat_id = int(raw_id) if raw_id.lstrip("-").isdigit() else raw_id
+        else:
+            return False
+        safe_id = session_id.replace(":", "_")
+        return self.schedule_one_shot(
+            f"co_exp_{safe_id}",
+            run_at,
+            pm._tick,
+            kwargs={"chat_id": chat_id, "channel": channel},
+        )
 
     # ── YAML loading ─────────────────────────────────────────────────────────
 

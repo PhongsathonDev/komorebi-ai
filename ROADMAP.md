@@ -231,25 +231,25 @@
 
 ---
 
-## Phase 8: วัฒนธรรมคู่รัก กิจกรรมร่วม & เซอร์ไพรส์ประจำวัน (Couple Culture, Co-Experience & Surprises)
+## Phase 8: วัฒนธรรมคู่รัก กิจกรรมร่วม & เซอร์ไพรส์ประจำวัน (Couple Culture, Co-Experience & Surprises) ✅
 
 เป้าหมาย: เติมรายละเอียดความผูกพันระยะยาว โดยทุกฟีเจอร์ที่ทักหาผู้ใช้จะส่งเป็น Candidate เข้าสู่ Smart Proactive Pipeline (`6.3`) โดยตรง ไม่ทักชนกัน
 
-- [ ] **8.1 Micro Follow-up Engine — จำเรื่องเล็กๆ แล้วทักถามผลเองอัตโนมัติ**
+- [x] **8.1 Micro Follow-up Engine — จำเรื่องเล็กๆ แล้วทักถามผลเองอัตโนมัติ**
   * ต่อยอด `personal_dates.py` และ `wishlist.py` เดิม (ไม่สร้างฐานข้อมูลซ้ำ) ให้รองรับ `check_in_after` และเหตุการณ์ชั่วคราวที่สกัดจาก Unified Sidecar (`3.1`) เช่น นัดหาหมอฟัน, อาการป่วย/ปวดหลัง, ของกินที่บ่นอยากกิน
   * เมื่อถึงเวลาติดตามผล ให้ส่ง Candidate เข้าคิว Proactive (`6.3`) เพื่อทักถามไถ่แบบเป็นธรรมชาติ
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/core/personal_dates.py`, `herandhim/scheduler/wishlist.py`, `herandhim/scheduler/proactive.py`, `herandhim/core/agent.py`
 
-- [ ] **8.2 วัฒนธรรมเล็กๆ เฉพาะคู่ (Inside Jokes, Nicknames & Couple Rituals)**
+- [x] **8.2 วัฒนธรรมเล็กๆ เฉพาะคู่ (Inside Jokes, Nicknames & Couple Rituals)**
   * เพิ่ม `couple_culture.json` เก็บ **Inside Jokes** (มุกประจำคู่พร้อมบริบท + cooldown กันเล่นซ้ำจนเฝือ), ฉายาที่วิวัฒนาการจากการคุยจริง และ **Couple Rituals** (ธรรมเนียมประจำคู่ เช่น แชร์เพลงคืนวันศุกร์, ทายเมนูข้าวเที่ยง, เช็กอินก่อนนอน) ที่ส่งเข้าคิว Proactive (`6.3`) เมื่อถึงเวลา
   * ไฟล์ที่เกี่ยวข้อง: โมดูลใหม่ใต้ `herandhim/core/memory/` (เช่น `couple_culture.py`), `herandhim/core/memory/manager.py`, `herandhim/core/agent.py`, `herandhim/scheduler/proactive.py`
 
-- [ ] **8.3 กิจกรรมทำด้วยกันจริง & อัลบั้มย้อนวันวาน (Co-Experience & Pin-Protected Photo Throwback)**
+- [x] **8.3 กิจกรรมทำด้วยกันจริง & อัลบั้มย้อนวันวาน (Co-Experience & Pin-Protected Photo Throwback)**
   * **Body Doubling / Work & Study Buddy Mode:** โหมดนั่งทำงาน/อ่านหนังสือเป็นเพื่อน (ตั้งรอบโฟกัส 25–50 นาที เงียบให้ทำงาน แล้วทักเช็กพักดื่มน้ำเมื่อครบเวลา) + โหมดดูหนัง/ฟังเพลงเม้าท์ไปด้วยกัน
   * **Shared Photo Album & Throwback:** อัปเกรด `photo_album.py` ให้เก็บรูปที่ผู้ใช้เคยส่งพร้อมแคปชันความทรงจำ และเพิ่มสถานะ **`pinned: true` เพื่อยกเว้นจากการลบไฟล์อัตโนมัติ 30 วัน (`retention_days`)** ให้แฟนหยิบรูปเก่ามาส่งย้อนวันวานผ่านคิว Proactive (`6.3`) หรือในวันครบรอบได้จริงแม้เวลาผ่านไปหลายเดือน
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/core/image_gen/photo_album.py`, `herandhim/scheduler/cron.py`, `herandhim/scheduler/proactive.py`, `herandhim/templates/skills/`
 
-- [ ] **8.4 โมเมนต์ "เห็นอันนี้แล้วนึกถึงเธอ" & เซอร์ไพรส์เสียงพูดภาษาไทย (Thought-of-You & Emotional Voice Surprise)**
+- [x] **8.4 โมเมนต์ "เห็นอันนี้แล้วนึกถึงเธอ" & เซอร์ไพรส์เสียงพูดภาษาไทย (Thought-of-You & Emotional Voice Surprise)**
   * **Thought-of-You:** นำความชอบผู้ใช้จาก `MEMORY.md` และ `Attunement (7.1)` ไปค้นหาข่าว/เพลง/ร้านอาหาร/หัวข้อที่น่าสนใจ แล้วส่งเข้าคิว Proactive (`6.3`)
   * **Emotional Voice Surprise & Thai TTS:** อัปเกรด `tts.py` ให้รองรับเสียงภาษาไทยธรรมชาติ และเลือกส่งเป็น **Voice Note เซอร์ไพรส์สั้นๆ** ในจังหวะพิเศษ (คืนที่ผู้ใช้เหนื่อยหนัก, วันเกิด, วันครบรอบ) แทนข้อความธรรมดา
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/core/tts.py`, `herandhim/scheduler/proactive.py`, `herandhim/channels/line_bot.py`, `herandhim/core/agent.py`

@@ -274,11 +274,11 @@ def _build_wish_prompt(wish_text: str, now: datetime) -> str:
     )
 
 
-def _todays_personal_dates() -> list:
+def _todays_personal_dates(today: date | None = None) -> list:
     """Personal dates (their birthday, an interview…) landing today."""
     try:
         from ..core.personal_dates import PersonalDates
-        return PersonalDates().today_hits()
+        return PersonalDates().today_hits(today=today)
     except Exception:
         return []
 
@@ -625,6 +625,7 @@ def evaluate_hard_gates(
     presence: _pstate.UserPresenceStore | None = None,
     channel_today_count: int = 0,
     base_min_gap_minutes: float = 90.0,
+    focus_quiet_active: bool = False,
 ) -> tuple[bool, str]:
     """Enforce code-level hard gates before any proactive LLM generation or push.
 
@@ -644,6 +645,9 @@ def evaluate_hard_gates(
     if not can_deliver:
         return False, "channel_cannot_deliver"
 
+    if focus_quiet_active and candidate.source not in ("co_experience", "personal_date"):
+        return False, "co_experience_focus_quiet"
+
     avail = str(companion_availability or "free").strip().lower()
     if avail == "sleeping":
         return False, "companion_sleeping"
@@ -660,7 +664,9 @@ def evaluate_hard_gates(
 
     sec_since = store.seconds_since_last_sent(session_id, now=now)
     if sec_since is not None:
-        if candidate.source in ("personal_date", "delayed_callback"):
+        if candidate.source == "co_experience":
+            required_gap_sec = 5.0 * 60.0
+        elif candidate.source in ("personal_date", "delayed_callback"):
             required_gap_sec = 20.0 * 60.0
         else:
             required_gap_sec = store.effective_min_gap_minutes(
@@ -839,6 +845,47 @@ class ProactiveMessenger:
         await self._telegram_bot.send_message(chat_id, text)
         return True
 
+    async def _deliver_photo(
+        self,
+        channel: str,
+        chat_id: int | str,
+        photo_path: str,
+        caption: str = "",
+    ) -> bool:
+        if not photo_path or not os.path.isfile(photo_path):
+            return False
+        if channel == "line":
+            if self._line_bot is None:
+                return False
+            return bool(await self._line_bot.send_photo(str(chat_id), photo_path, caption=caption))
+        if self._telegram_bot is None:
+            return False
+        await self._telegram_bot.send_photo(chat_id, photo_path, caption=caption)
+        return True
+
+    async def _deliver_voice(
+        self,
+        channel: str,
+        chat_id: int | str,
+        clip: Any,
+        caption: str = "",
+    ) -> bool:
+        if clip is None or not getattr(clip, "data", None):
+            return False
+        if channel == "line":
+            if self._line_bot is None:
+                return False
+            sender = getattr(self._line_bot, "send_voice_bytes", None)
+            if callable(sender):
+                return bool(await sender(str(chat_id), clip.data, clip.format, caption=caption))
+            return False
+        if self._telegram_bot is None:
+            return False
+        if not getattr(clip, "telegram_ready", False):
+            return False
+        await self._telegram_bot.send_voice(chat_id, clip.data, caption=caption)
+        return True
+
     def _collect_candidates(
         self,
         session_id: str,
@@ -853,7 +900,7 @@ class ProactiveMessenger:
         candidates: dict[str, ProactiveCandidate] = {}
 
         # 1. Personal dates (birthdays, interviews, anniversaries)
-        date_hits = _todays_personal_dates()
+        date_hits = _todays_personal_dates(today=now.date())
         if date_hits:
             labels = "; ".join(h.label for h in date_hits[:2])
             candidates["personal_date:today"] = ProactiveCandidate(
@@ -887,13 +934,80 @@ class ProactiveMessenger:
         except Exception:
             pass
 
-        # 3. Wishlist items due now
+        # 2.5 Co-Experience focus/media check-ins (8.3)
+        try:
+            from ..core.co_experience import CoExperienceStore
+            for co_s in CoExperienceStore().due_check_ins(now, session_id=session_id):
+                cid = f"co_exp:{co_s.id}"
+                if co_s.mode == "focus":
+                    hint = (
+                        f"Focus round #{co_s.round_num} ('{co_s.title}', {co_s.duration_minutes}m) just finished! "
+                        "Check in gently — congratulate them, remind them to drink water/stretch, and ask if they want a break or another round."
+                    )
+                else:
+                    hint = (
+                        f"Your shared {co_s.mode.replace('_', ' ')} ('{co_s.title}') wrapped up — "
+                        "drop a quick casual reaction or ask how they liked it."
+                    )
+                candidates[cid] = ProactiveCandidate(
+                    id=cid,
+                    source="co_experience",
+                    topic=co_s.title[:80],
+                    prompt_hint=hint,
+                    priority=92,
+                    urgency=0.95,
+                    allow_when_busy=True,
+                    metadata={"co_id": co_s.id, "mode": co_s.mode, "title": co_s.title},
+                )
+        except Exception:
+            pass
+
+        # 3. Micro Follow-ups (8.1) & Wishlist items due now
+        try:
+            from ..core.personal_dates import PersonalDates
+            for mf in PersonalDates().due_followups(now):
+                cid = f"followup_date:{mf.id}"
+                note_part = f" ({mf.note})" if mf.note else ""
+                candidates[cid] = ProactiveCandidate(
+                    id=cid,
+                    source="micro_followup",
+                    topic=mf.label[:80],
+                    prompt_hint=(
+                        f"Follow up naturally on their recent {mf.kind}: '{mf.label}'{note_part}. "
+                        "Ask warmly how it went or how they're feeling now — like a caring partner who remembered."
+                    ),
+                    priority=80,
+                    urgency=0.85,
+                    allow_when_busy=False,
+                    metadata={"followup_type": "personal_date", "date_id": mf.id, "label": mf.label},
+                )
+        except Exception:
+            pass
+
         try:
             from .wishlist import WishlistManager
             wl = WishlistManager()
+            due_mf = wl.due_followups(now)
+            if due_mf:
+                mf_w = due_mf[0]
+                cid = f"followup_wish:{mf_w.id}"
+                candidates[cid] = ProactiveCandidate(
+                    id=cid,
+                    source="micro_followup",
+                    topic=mf_w.text[:80],
+                    prompt_hint=(
+                        f"Earlier they mentioned craving/wanting: '{mf_w.text}'. "
+                        "Check in playfully whether they ended up getting/doing it yet."
+                    ),
+                    priority=76,
+                    urgency=0.8,
+                    allow_when_busy=False,
+                    metadata={"followup_type": "wishlist", "wish_id": mf_w.id, "wish_text": mf_w.text},
+                )
             due = wl.due_now(now)
-            if due:
-                wish, score = due[0]
+            for wish, score in due:
+                if f"followup_wish:{wish.id}" in candidates:
+                    continue
                 cid = f"wish:{wish.id}"
                 candidates[cid] = ProactiveCandidate(
                     id=cid,
@@ -905,8 +1019,97 @@ class ProactiveMessenger:
                     allow_when_busy=False,
                     metadata={"wish_id": wish.id, "wish_text": wish.text},
                 )
+                break
         except Exception:
             pass
+
+        # 3.5 Couple Rituals (8.2)
+        stage_now = "getting_close"
+        if agent is not None:
+            try:
+                stage_now = agent.memory.relationship.get_stage()
+            except Exception:
+                stage_now = "getting_close"
+
+        if agent is not None and hasattr(agent, "memory") and hasattr(agent.memory, "couple_culture"):
+            try:
+                due_rituals = agent.memory.couple_culture.due_rituals(
+                    now,
+                    stage=stage_now,
+                    auto_seed_if_empty=True,
+                    is_thai=_lang.is_thai(),
+                )
+                for rit in due_rituals[:2]:
+                    cid = f"ritual:{rit.id}"
+                    candidates[cid] = ProactiveCandidate(
+                        id=cid,
+                        source="couple_ritual",
+                        topic=rit.name[:80],
+                        prompt_hint=rit.prompt_hint,
+                        priority=72,
+                        urgency=0.75,
+                        allow_when_busy=False,
+                        metadata={"ritual_id": rit.id, "ritual_name": rit.name},
+                    )
+            except Exception:
+                pass
+
+        # 4. Companion Personal Mini-Arcs (6.2), Throwbacks (8.3), Thought-of-You (8.4), & Threads
+        is_special_today = bool(date_hits)
+        if agent is not None and hasattr(agent, "memory") and hasattr(agent.memory, "milestones"):
+            try:
+                spec, _ = agent.memory.milestones.is_special_day(today=now.date())
+                is_special_today = is_special_today or bool(spec)
+            except Exception:
+                pass
+
+        if stage_now != "just_met" and (is_special_today or roll_value <= min(1.0, threshold * 1.5)):
+            try:
+                from ..core.image_gen.photo_album import PhotoAlbum
+                tb_list = PhotoAlbum().throwback_candidates(
+                    now=now,
+                    min_age_days=7 if is_special_today else 14,
+                    cooldown_days=30,
+                )
+                if tb_list:
+                    tb = tb_list[0]
+                    tb_id = str(tb.get("id") or tb.get("filename") or "")
+                    tb_cap = str(tb.get("caption") or (tb.get("scene") or {}).get("activity") or "this moment")
+                    tb_date = str(tb.get("timestamp") or "")[:10]
+                    cid = f"throwback:{tb_id}"
+                    candidates[cid] = ProactiveCandidate(
+                        id=cid,
+                        source="photo_throwback",
+                        topic=tb_cap[:80],
+                        prompt_hint=(
+                            f"You're looking back at an old saved photo from {tb_date}: '{tb_cap}'. "
+                            "Write a warm, nostalgic 1-line caption to send WITH this throwback photo."
+                        ),
+                        priority=88 if is_special_today else 58,
+                        urgency=0.85 if is_special_today else 0.55,
+                        allow_when_busy=False,
+                        metadata={"photo_id": tb_id, "photo_path": str(tb.get("path") or ""), "caption": tb_cap},
+                    )
+            except Exception:
+                pass
+
+        if agent is not None and stage_now != "just_met" and roll_value <= min(1.0, threshold * 1.8):
+            try:
+                from ..core.thought_of_you import discover_thought_of_you
+                toy = discover_thought_of_you(agent, is_thai=_lang.is_thai(), now=now)
+                if toy:
+                    candidates[toy["id"]] = ProactiveCandidate(
+                        id=toy["id"],
+                        source="thought_of_you",
+                        topic=toy["interest"][:80],
+                        prompt_hint=toy["prompt_hint"],
+                        priority=52,
+                        urgency=0.55,
+                        allow_when_busy=False,
+                        metadata={"interest_key": toy["interest_key"], "query": toy["query"]},
+                    )
+            except Exception:
+                pass
 
         # 4. Companion Personal Mini-Arcs (6.2) & Unfinished emotional threads (prob-gated)
         if roll_value <= min(1.0, threshold * 2.5):
@@ -974,7 +1177,30 @@ class ProactiveMessenger:
         if candidate.source == "wishlist":
             wish_text = str(candidate.metadata.get("wish_text") or candidate.prompt_hint or candidate.topic)
             return _build_wish_prompt(wish_text, now)
-        if candidate.source in ("delayed_callback", "mini_arc"):
+        if candidate.source == "photo_throwback":
+            cap = str(candidate.metadata.get("caption") or candidate.topic)
+            if _lang.is_thai():
+                return (
+                    f"เธอกำลังจะส่งรูปความทรงจำเก่าๆ นี้กลับไปให้แฟนดู ({cap})\n"
+                    "เขียนแคปชันสั้นๆ อบอุ่นๆ 1 ประโยคแนบไปกับรูป เหมือนจู่ๆ เปิดอัลบั้มเจอแล้วยิ้ม (ห้ามใส่คำนำหรือเครื่องหมายคำพูด)"
+                )
+            if _lang.is_chinese():
+                return (
+                    f"你正准备把这张旧照片发给对方一起回忆（{cap}）。\n"
+                    "写一句简短温暖的配文随照片一起发出去，像突然翻相册翻到一样（不要引号或前缀）。"
+                )
+            return (
+                f"You're about to send this saved throwback photo to reminisce ({cap}).\n"
+                "Write ONE warm, casual caption line to ship with the photo (no prefix, no quotes)."
+            )
+        if candidate.source in (
+            "delayed_callback",
+            "mini_arc",
+            "micro_followup",
+            "couple_ritual",
+            "co_experience",
+            "thought_of_you",
+        ):
             time_str = now.strftime("%H:%M")
             if _lang.is_thai():
                 weekday = _WEEKDAYS_TH[now.weekday()]
@@ -1076,6 +1302,13 @@ class ProactiveMessenger:
             max_daily = self._max_daily()
             today_cnt = self._channel_count(channel)
 
+            focus_quiet = False
+            try:
+                from ..core.co_experience import CoExperienceStore
+                focus_quiet = CoExperienceStore().is_quiet_focus_active(session_id, now=cur)
+            except Exception:
+                focus_quiet = False
+
             eligible: list[ProactiveCandidate] = []
             for cand in candidates:
                 allowed, reason = evaluate_hard_gates(
@@ -1090,6 +1323,7 @@ class ProactiveMessenger:
                     enabled=True,
                     presence=presence,
                     channel_today_count=today_cnt,
+                    focus_quiet_active=focus_quiet,
                 )
                 if allowed:
                     eligible.append(cand)
@@ -1146,6 +1380,7 @@ class ProactiveMessenger:
                 sentiment_ctx,
                 channel=channel,
                 prompt_override=prompt,
+                candidate=chosen,
             )
             if delivered:
                 remove_proactive_draft(chosen.id)
@@ -1168,6 +1403,52 @@ class ProactiveMessenger:
                             _life_sim.mark_callback_delivered(cb_id)
                     except Exception:
                         pass
+                elif chosen.source == "micro_followup":
+                    try:
+                        ftype = str(chosen.metadata.get("followup_type") or "")
+                        if ftype == "personal_date":
+                            from ..core.personal_dates import PersonalDates
+                            did = str(chosen.metadata.get("date_id") or "")
+                            if did:
+                                PersonalDates().mark_checked_in(did, now=cur)
+                        elif ftype == "wishlist":
+                            from .wishlist import WishlistManager
+                            wid = str(chosen.metadata.get("wish_id") or "")
+                            if wid:
+                                WishlistManager().mark_surfaced(wid)
+                    except Exception:
+                        pass
+                elif chosen.source == "couple_ritual":
+                    try:
+                        rid = str(chosen.metadata.get("ritual_id") or "")
+                        if rid and hasattr(target_agent, "memory") and hasattr(target_agent.memory, "couple_culture"):
+                            target_agent.memory.couple_culture.mark_ritual_triggered(rid, now=cur)
+                    except Exception:
+                        pass
+                elif chosen.source == "co_experience":
+                    try:
+                        from ..core.co_experience import CoExperienceStore
+                        coid = str(chosen.metadata.get("co_id") or "")
+                        if coid:
+                            CoExperienceStore().mark_check_in_sent(coid, now=cur)
+                    except Exception:
+                        pass
+                elif chosen.source == "photo_throwback":
+                    try:
+                        from ..core.image_gen.photo_album import PhotoAlbum
+                        pid = str(chosen.metadata.get("photo_id") or chosen.metadata.get("photo_path") or "")
+                        if pid:
+                            PhotoAlbum().mark_throwback_sent(pid, now=cur)
+                    except Exception:
+                        pass
+                elif chosen.source == "thought_of_you":
+                    try:
+                        from ..core.thought_of_you import ThoughtOfYouStore
+                        ikey = str(chosen.metadata.get("interest_key") or "")
+                        if ikey:
+                            ThoughtOfYouStore().mark_surfaced(ikey, now=cur)
+                    except Exception:
+                        pass
         finally:
             self._running_channels.discard(channel)
             if channel == "telegram":
@@ -1183,6 +1464,7 @@ class ProactiveMessenger:
         *,
         channel: str = "telegram",
         prompt_override: str | None = None,
+        candidate: ProactiveCandidate | None = None,
     ) -> bool:
         if not self._can_deliver(channel):
             return False
@@ -1218,8 +1500,50 @@ class ProactiveMessenger:
         if not text:
             return False
 
+        sent = False
         try:
-            sent = await self._deliver_text(channel, chat_id, text)
+            # 8.3 Photo throwback delivery
+            if candidate is not None and candidate.source == "photo_throwback":
+                photo_path = str(candidate.metadata.get("photo_path") or "")
+                if photo_path and os.path.isfile(photo_path):
+                    sent = await self._deliver_photo(channel, chat_id, photo_path, caption=text)
+
+            # 8.4 Emotional voice surprise delivery on special moments
+            if not sent and (candidate is None or candidate.source != "photo_throwback"):
+                try:
+                    from ..core import tts as _tts
+                    stage = "dating"
+                    try:
+                        stage = agent.memory.relationship.get_stage()
+                    except Exception:
+                        stage = "dating"
+                    flags_fn = getattr(agent, "is_special_voice_moment", None)
+                    flags = flags_fn(now=now) if callable(flags_fn) else {}
+                    user_distress = bool(flags.get("user_high_distress", False)) or (
+                        bool(sentiment_ctx) and sentiment_ctx.get("sentiment") == "negative"
+                    )
+                    dec = _tts.evaluate_voice_surprise(
+                        text,
+                        session_id=session_id,
+                        hour=now.hour,
+                        user_high_distress=user_distress,
+                        is_birthday=bool(flags.get("is_birthday", False)),
+                        is_anniversary=bool(flags.get("is_anniversary", False)),
+                        stage=stage,
+                    )
+                    if dec.get("send_voice") and dec.get("speech_text"):
+                        clip = await _tts.synthesize_async(str(dec["speech_text"]))
+                        if clip is not None:
+                            sent = await self._deliver_voice(channel, chat_id, clip)
+                            if sent:
+                                _tts.VoiceSurpriseLedger().record_sent(
+                                    session_id, reason=str(dec.get("reason") or ""),
+                                )
+                except Exception:
+                    sent = False
+
+            if not sent:
+                sent = await self._deliver_text(channel, chat_id, text)
             if not sent:
                 logger.warning("[Proactive:%s] Delivery skipped or rejected for %s", channel, chat_id)
                 return False
@@ -1234,7 +1558,8 @@ class ProactiveMessenger:
             return False
 
         # Optionally attach a selfie — gated by config probability and Seedream key.
-        await self._maybe_send_selfie(chat_id, channel=channel)
+        if candidate is None or candidate.source != "photo_throwback":
+            await self._maybe_send_selfie(chat_id, channel=channel)
         return True
 
     async def _maybe_send_wish(

@@ -29,8 +29,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import tempfile
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -60,16 +61,41 @@ class Wish:
     last_surfaced_at: str | None = None
     surface_count: int = 0
     context: dict[str, Any] = field(default_factory=dict)
+    check_in_after: str | None = None
+    kind: str = "wish"               # wish | craving | micro_followup
 
     @classmethod
-    def new(cls, text: str, urgency: str = "medium", context: dict | None = None) -> "Wish":
+    def new(
+        cls,
+        text: str,
+        urgency: str = "medium",
+        context: dict | None = None,
+        *,
+        check_in_after: str | None = None,
+        kind: str = "wish",
+    ) -> "Wish":
+        norm_check_in = None
+        if check_in_after:
+            try:
+                dt = datetime.fromisoformat(str(check_in_after).strip())
+                if dt.tzinfo is not None:
+                    dt = dt.replace(tzinfo=None)
+                norm_check_in = dt.isoformat(timespec="seconds")
+            except (TypeError, ValueError):
+                norm_check_in = None
+        norm_kind = kind if kind in ("wish", "craving", "micro_followup") else "wish"
         return cls(
             id=uuid.uuid4().hex[:12],
             text=text.strip(),
             urgency=urgency if urgency in URGENCY_WEIGHTS else "medium",
             created_at=datetime.now().isoformat(timespec="seconds"),
             context=context or {},
+            check_in_after=norm_check_in,
+            kind=norm_kind,
         )
+
+
+_WISH_FIELDS = frozenset(f.name for f in fields(Wish))
 
 
 class WishlistManager:
@@ -87,24 +113,75 @@ class WishlistManager:
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            return [Wish(**w) for w in data]
-        except (OSError, json.JSONDecodeError) as exc:
+            out: list[Wish] = []
+            for w in data:
+                if not isinstance(w, dict):
+                    continue
+                filtered = {k: v for k, v in w.items() if k in _WISH_FIELDS}
+                if "id" in filtered and "text" in filtered:
+                    out.append(Wish(**filtered))
+            return out
+        except (OSError, json.JSONDecodeError, TypeError) as exc:
             logger.warning("[Wishlist] failed to load %s: %s", self.path, exc)
             return []
 
     def _save(self, wishes: list[Wish]) -> None:
-        with open(self.path, "w", encoding="utf-8") as f:
-            json.dump([asdict(w) for w in wishes], f, indent=2, ensure_ascii=False)
+        parent = os.path.dirname(self.path) or "."
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".wishlist_", suffix=".tmp", dir=parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump([asdict(w) for w in wishes], f, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, self.path)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
     # ── CRUD ─────────────────────────────────────────────────────────────
 
-    def add(self, text: str, urgency: str = "medium", context: dict | None = None) -> Wish:
+    def add(
+        self,
+        text: str,
+        urgency: str = "medium",
+        context: dict | None = None,
+        *,
+        check_in_after: str | None = None,
+        kind: str = "wish",
+    ) -> Wish:
         wishes = self._load()
-        # Dedupe by identical text in pending set
+        norm_text = text.strip()
+        norm_check_in: str | None = None
+        if check_in_after:
+            try:
+                dt = datetime.fromisoformat(str(check_in_after).strip())
+                if dt.tzinfo is not None:
+                    dt = dt.replace(tzinfo=None)
+                norm_check_in = dt.isoformat(timespec="seconds")
+            except (TypeError, ValueError):
+                norm_check_in = None
+        # Dedupe by normalized text in pending set
         for w in wishes:
-            if w.status == "pending" and w.text.strip() == text.strip():
+            if w.status == "pending" and w.text.strip().lower() == norm_text.lower():
+                changed = False
+                if norm_check_in and not w.check_in_after:
+                    w.check_in_after = norm_check_in
+                    changed = True
+                if kind in ("craving", "micro_followup") and w.kind == "wish":
+                    w.kind = kind
+                    changed = True
+                if changed:
+                    self._save(wishes)
                 return w
-        wish = Wish.new(text, urgency, context)
+        wish = Wish.new(
+            norm_text,
+            urgency,
+            context,
+            check_in_after=norm_check_in,
+            kind=kind,
+        )
         wishes.append(wish)
         self._save(wishes)
         logger.info("[Wishlist] added '%s' (id=%s urgency=%s)", text[:50], wish.id, urgency)
@@ -168,11 +245,28 @@ class WishlistManager:
 
     def score(self, wish: Wish, now: datetime | None = None) -> float:
         now = now or datetime.now()
+        if now.tzinfo is not None:
+            now = now.replace(tzinfo=None)
+
+        # Scheduled micro-followup check-in gate
+        followup_due = False
+        if wish.check_in_after:
+            try:
+                due_dt = datetime.fromisoformat(wish.check_in_after)
+                if due_dt.tzinfo is not None:
+                    due_dt = due_dt.replace(tzinfo=None)
+                if now < due_dt:
+                    return 0.0
+                followup_due = True
+            except (ValueError, TypeError):
+                pass
 
         # Cool-down check
         if wish.last_surfaced_at:
             try:
                 last = datetime.fromisoformat(wish.last_surfaced_at)
+                if last.tzinfo is not None:
+                    last = last.replace(tzinfo=None)
                 if (now - last) < timedelta(hours=SURFACE_COOLDOWN_HOURS):
                     return 0.0
             except ValueError:
@@ -182,7 +276,42 @@ class WishlistManager:
         time_factor = self._time_appropriateness(now)
         recency = self._recency_score(wish.created_at)
         context_match = 1.0  # placeholder for future weather/loc match
-        return urgency * time_factor * context_match * recency
+        base_score = urgency * time_factor * context_match * recency
+        if followup_due and time_factor > 0.0:
+            if time_factor >= 0.5:
+                return min(1.0, max(base_score, 0.72))
+            return max(base_score, 0.72 * time_factor)
+        return base_score
+
+    def due_followups(self, now: datetime | None = None, *, max_surfaces: int = 3) -> list[Wish]:
+        """Return pending follow-up/craving wishes whose ``check_in_after`` is due."""
+        cur = now or datetime.now()
+        if cur.tzinfo is not None:
+            cur = cur.replace(tzinfo=None)
+        due: list[tuple[datetime, Wish]] = []
+        for w in self.list_pending():
+            if not w.check_in_after or w.surface_count >= max_surfaces:
+                continue
+            try:
+                due_dt = datetime.fromisoformat(w.check_in_after)
+                if due_dt.tzinfo is not None:
+                    due_dt = due_dt.replace(tzinfo=None)
+            except (ValueError, TypeError):
+                continue
+            if cur < due_dt:
+                continue
+            if w.last_surfaced_at:
+                try:
+                    last = datetime.fromisoformat(w.last_surfaced_at)
+                    if last.tzinfo is not None:
+                        last = last.replace(tzinfo=None)
+                    if (cur - last) < timedelta(hours=SURFACE_COOLDOWN_HOURS):
+                        continue
+                except ValueError:
+                    pass
+            due.append((due_dt, w))
+        due.sort(key=lambda pair: pair[0])
+        return [w for _, w in due]
 
     def due_now(self, now: datetime | None = None,
                 threshold: float = DEFAULT_TRIGGER_THRESHOLD) -> list[tuple[Wish, float]]:

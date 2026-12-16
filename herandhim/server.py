@@ -161,6 +161,7 @@ def _ensure_runtime(provider: LLMProvider):
     scheduler.start()
 
     proactive = ProactiveMessenger(session_manager=session_manager)
+    scheduler.set_proactive_messenger(proactive)
 
     from .scheduler.selfie_task import SelfieScheduler
     selfie_sched = SelfieScheduler(scheduler=scheduler._scheduler)

@@ -28,8 +28,8 @@ import logging
 import os
 import tempfile
 import uuid
-from dataclasses import asdict, dataclass, field
-from datetime import date, datetime
+from dataclasses import asdict, dataclass, field, fields
+from datetime import date, datetime, timedelta
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,24 @@ class PersonalDate:
     label: str           # "their birthday", "面试(新公司)"
     recurring: bool = False
     created: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+    check_in_after: str = ""
+    checked_in_at: str = ""
+    kind: str = "date"   # "date" | "appointment" | "health" | "ephemeral"
+    note: str = ""
+
+
+_PERSONAL_DATE_FIELDS = frozenset(f.name for f in fields(PersonalDate))
+_VALID_DATE_KINDS = frozenset({"date", "appointment", "health", "ephemeral"})
+
+
+def _parse_iso_naive(raw: str) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(raw).strip())
+        if dt.tzinfo is not None:
+            dt = dt.replace(tzinfo=None)
+        return dt
+    except (TypeError, ValueError):
+        return None
 
 
 class PersonalDates:
@@ -61,7 +79,14 @@ class PersonalDates:
         try:
             with open(self._path, "r", encoding="utf-8") as f:
                 raw = json.load(f)
-            return [PersonalDate(**d) for d in raw if isinstance(d, dict)]
+            out: list[PersonalDate] = []
+            for d in raw:
+                if not isinstance(d, dict):
+                    continue
+                filtered = {k: v for k, v in d.items() if k in _PERSONAL_DATE_FIELDS}
+                if "id" in filtered and "date" in filtered and "label" in filtered:
+                    out.append(PersonalDate(**filtered))
+            return out
         except (OSError, json.JSONDecodeError, TypeError):
             return []
 
@@ -74,22 +99,137 @@ class PersonalDates:
 
     # ── public API ─────────────────────────────────────────────────────
 
-    def add(self, date_str: str, label: str, recurring: bool = False) -> PersonalDate:
+    def add(
+        self,
+        date_str: str,
+        label: str,
+        recurring: bool = False,
+        *,
+        check_in_after: str = "",
+        kind: str = "date",
+        note: str = "",
+    ) -> PersonalDate:
         # Validate/normalize the date early — a bad date silently never firing
         # is exactly the failure mode this module exists to kill.
         d = datetime.strptime(date_str.strip(), "%Y-%m-%d").date()
+        norm_label = label.strip()
+        norm_kind = kind if kind in _VALID_DATE_KINDS else "date"
+        norm_check_in = ""
+        if check_in_after:
+            dt = _parse_iso_naive(check_in_after)
+            if dt is not None:
+                norm_check_in = dt.isoformat(timespec="seconds")
         items = self._load()
         # Same label+date → update rather than duplicate.
         for it in items:
-            if it.label == label.strip() and it.date == d.isoformat():
+            if it.label == norm_label and it.date == d.isoformat():
                 it.recurring = recurring
+                if norm_check_in:
+                    it.check_in_after = norm_check_in
+                    it.checked_in_at = ""
+                if kind in _VALID_DATE_KINDS:
+                    it.kind = norm_kind
+                if note:
+                    it.note = note.strip()[:240]
                 self._save(items)
                 return it
-        item = PersonalDate(id=uuid.uuid4().hex[:8], date=d.isoformat(),
-                            label=label.strip(), recurring=recurring)
+        item = PersonalDate(
+            id=uuid.uuid4().hex[:8],
+            date=d.isoformat(),
+            label=norm_label,
+            recurring=recurring,
+            check_in_after=norm_check_in,
+            kind=norm_kind,
+            note=(note or "").strip()[:240],
+        )
         items.append(item)
         self._save(items)
         return item
+
+    def add_ephemeral_followup(
+        self,
+        label: str,
+        *,
+        check_in_after: str | datetime,
+        kind: str = "ephemeral",
+        note: str = "",
+        event_date: str | None = None,
+    ) -> PersonalDate:
+        """Record or update a short-term follow-up (dentist, back pain, etc.)."""
+        norm_label = (label or "").strip()[:120]
+        if not norm_label:
+            raise ValueError("Follow-up label is required.")
+
+        if isinstance(check_in_after, datetime):
+            dt = check_in_after.replace(tzinfo=None) if check_in_after.tzinfo else check_in_after
+        else:
+            dt = _parse_iso_naive(check_in_after)
+            if dt is None:
+                raise ValueError(f"Invalid check_in_after timestamp: {check_in_after!r}")
+        check_in_iso = dt.isoformat(timespec="seconds")
+        date_val = (event_date or dt.date().isoformat()).strip()
+        norm_kind = kind if kind in _VALID_DATE_KINDS else "ephemeral"
+        norm_note = (note or "").strip()[:240]
+
+        items = self._load()
+        key_lower = norm_label.lower()
+        for it in items:
+            if not it.checked_in_at and it.label.strip().lower() == key_lower:
+                it.check_in_after = check_in_iso
+                it.kind = norm_kind
+                if norm_note:
+                    it.note = norm_note
+                self._save(items)
+                return it
+
+        item = PersonalDate(
+            id=uuid.uuid4().hex[:8],
+            date=date_val,
+            label=norm_label,
+            recurring=False,
+            check_in_after=check_in_iso,
+            kind=norm_kind,
+            note=norm_note,
+        )
+        items.append(item)
+        self._save(items)
+        return item
+
+    def due_followups(
+        self,
+        now: datetime | None = None,
+        *,
+        window_hours: float = 48.0,
+    ) -> list[PersonalDate]:
+        """Return unchecked follow-ups whose ``check_in_after`` is due within *window_hours*."""
+        cur = (now or datetime.now())
+        if cur.tzinfo is not None:
+            cur = cur.replace(tzinfo=None)
+        max_age = timedelta(hours=max(1.0, float(window_hours)))
+        due: list[tuple[datetime, PersonalDate]] = []
+        for it in self._load():
+            if not it.check_in_after or it.checked_in_at:
+                continue
+            dt = _parse_iso_naive(it.check_in_after)
+            if dt is None or dt > cur:
+                continue
+            if (cur - dt) <= max_age:
+                due.append((dt, it))
+        due.sort(key=lambda pair: pair[0])
+        return [it for _, it in due]
+
+    def mark_checked_in(self, date_id: str, now: datetime | None = None) -> bool:
+        """Mark a follow-up entry as checked in so it won't re-fire."""
+        cur = (now or datetime.now())
+        if cur.tzinfo is not None:
+            cur = cur.replace(tzinfo=None)
+        items = self._load()
+        for it in items:
+            if it.id == date_id:
+                it.checked_in_at = cur.isoformat(timespec="seconds")
+                self._save(items)
+                return True
+        return False
 
     def remove(self, date_id: str) -> bool:
         items = self._load()
@@ -102,7 +242,13 @@ class PersonalDates:
     def all(self) -> list[PersonalDate]:
         return self._load()
 
-    def upcoming(self, days: int = 7, today: date | None = None) -> list[tuple[int, PersonalDate]]:
+    def upcoming(
+        self,
+        days: int = 7,
+        today: date | None = None,
+        *,
+        include_ephemeral: bool = False,
+    ) -> list[tuple[int, PersonalDate]]:
         """Dates hitting within the next ``days`` days → [(days_until, item)].
 
         Recurring entries match yearly on month-day (Feb-29 folds to Feb-28 in
@@ -112,6 +258,11 @@ class PersonalDates:
         today = today or date.today()
         out: list[tuple[int, PersonalDate]] = []
         for it in self._load():
+            if not include_ephemeral and (
+                it.kind in ("ephemeral", "health")
+                or (it.kind == "appointment" and bool(it.check_in_after))
+            ):
+                continue
             try:
                 d = datetime.strptime(it.date, "%Y-%m-%d").date()
             except ValueError:

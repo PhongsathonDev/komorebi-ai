@@ -44,6 +44,15 @@ python {skill_path}/look_back.py --days 30   # last month
 python {skill_path}/look_back.py --limit 3   # only show 3 most recent
 ```
 
+### Pin / Unpin favorite memories (exempt from 30-day cleanup)
+
+```bash
+python {skill_path}/look_back.py --include-user --days 60
+python {skill_path}/look_back.py --pinned-only
+python {skill_path}/look_back.py --pin <photo_id_or_filename> --caption "ทริปทะเลด้วยกัน"
+python {skill_path}/look_back.py --unpin <photo_id_or_filename>
+```
+
 ### Pick one to actually send
 
 ```bash
@@ -52,8 +61,8 @@ python {skill_path}/look_back.py --send --limit 1
 
 ## Notes
 
-- Reads from `~/.herandhim/context/photos/` (where `selfie` writes)
-- Photos older than 30 days are auto-pruned, so the "memory bank" is rolling
+- Reads from `~/.herandhim/context/photos/` (where `selfie` and archived user photos live)
+- Unpinned photos older than 30 days are auto-pruned; **`pinned: true` photos are preserved** across months for anniversaries and throwbacks
 - With `--send`, the most recent matching photo is sent via the active
   channel using `send_photo` (Telegram inline preview, etc.)
 - Output is a compact list — the LLM should weave the entries into a natural

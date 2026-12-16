@@ -52,6 +52,7 @@ from ..emotion_state import EmotionalState
 from ..reflex import ReflexStore
 from ..retrieval.retriever import HybridRetriever
 from .conflict import ConflictStore
+from .couple_culture import CoupleCultureStore
 from .emotional_graph import EmotionalGraph, RelationshipStore
 from .milestones import MilestoneManager
 from .narrative_arcs import NarrativeArcStore
@@ -127,6 +128,7 @@ class MemoryManager:
         self.narrative_arcs = NarrativeArcStore(_memory_dir)
         self.milestones = MilestoneManager(_rel_dir)
         self.soul_crystals = SoulCrystallizationStore(_rel_dir)
+        self.couple_culture = CoupleCultureStore(_rel_dir)
 
         # Companion self-facts (things the companion revealed/improvised about
         # themselves so they never contradict their own past statements).

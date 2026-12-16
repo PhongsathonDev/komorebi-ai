@@ -183,6 +183,13 @@ class TelegramBot:
                 f"Photo they sent me on {stamp[:10]}: {desc}",
                 key=f"their_photo_{stamp}",
             )
+            try:
+                from ..core.image_gen.photo_album import PhotoAlbum
+                url = str((image_part.get("image_url") or {}).get("url") or "")
+                if url.startswith("data:"):
+                    PhotoAlbum().add_user_photo_data_url(url, caption=desc)
+            except Exception:
+                pass
             logger.info("[Telegram] remembered their photo: %s", desc[:60])
         except Exception as exc:
             logger.debug("[Telegram] photo memory skipped: %s", exc)

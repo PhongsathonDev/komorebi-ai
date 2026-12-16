@@ -28,6 +28,7 @@ _VALID_ATTUNEMENT_CATEGORIES = frozenset({
 })
 _VALID_ARC_ACTIONS = frozenset({"open", "update", "close"})
 _VALID_ARC_OWNERS = frozenset({"user", "relationship"})
+_VALID_MICRO_FOLLOWUP_KINDS = frozenset({"appointment", "health", "craving", "event"})
 
 _SIDECAR_SYSTEM_PROMPT = """\
 You are a unified post-turn analysis sidecar for an AI companion chat.
@@ -57,7 +58,9 @@ Return:
   "current_read": {"tone": "", "cadence": "", "emotion": "", "direction": ""},
   "attunement_observations": [],
   "narrative_arc": {},
-  "crystallization_candidate": {}
+  "crystallization_candidate": {},
+  "micro_followup": {},
+  "couple_culture": {}
 }
 
 Rules:
@@ -99,6 +102,16 @@ Rules:
 - crystallization_candidate: {} on normal turns. ONLY populate for a genuinely rare, relationship-defining
   moment (confession, deep vulnerability, major reconciliation, life milestone):
   {"moment": "concise description", "why_it_matters": "relational significance", "resonance": 0.0-1.0}.
+- micro_followup: {} on normal turns. Populate ONLY when the user mentions a concrete short-term appointment,
+  symptom/health discomfort, craving, or upcoming small event worth checking back on later (e.g. dentist
+  tomorrow, back pain/headache, craving mango sticky rice, presentation later today):
+  {"kind": "appointment"|"health"|"craving"|"event", "label": "short label", "check_in_hours": 1-168, "note": "brief context"}.
+- couple_culture: {} on normal turns. Populate ONLY when a genuine inside joke, mutual nickname, or recurring
+  couple ritual emerges or is explicitly agreed on this turn:
+  {"inside_joke": {"phrase": "short memorable phrase", "context": "why it's funny"},
+   "user_nickname": "pet name user wants or emerged",
+   "companion_nickname": "pet name for companion",
+   "ritual": {"name": "short ritual name", "days_of_week": ["fri"], "hour": 21, "prompt_hint": "how to bring it up"}}.
 """
 
 
@@ -131,6 +144,8 @@ class TurnSidecarResult:
     attunement_observations: list[dict[str, Any]] = field(default_factory=list)
     narrative_arc: dict[str, str] = field(default_factory=dict)
     crystallization_candidate: dict[str, Any] = field(default_factory=dict)
+    micro_followup: dict[str, Any] = field(default_factory=dict)
+    couple_culture: dict[str, Any] = field(default_factory=dict)
 
     @property
     def sentiment_target(self) -> str:
@@ -164,6 +179,8 @@ class TurnSidecarResult:
             "attunement_observations": [dict(o) for o in self.attunement_observations],
             "narrative_arc": dict(self.narrative_arc),
             "crystallization_candidate": dict(self.crystallization_candidate),
+            "micro_followup": dict(self.micro_followup),
+            "couple_culture": dict(self.couple_culture),
         }
 
 
@@ -311,6 +328,61 @@ class TurnSidecar:
                     "resonance": round(res, 3),
                 }
 
+        # 8.1 Micro follow-up event/symptom/craving
+        raw_mf = data.get("micro_followup")
+        micro_followup: dict[str, Any] = {}
+        if isinstance(raw_mf, dict):
+            mf_label = str(raw_mf.get("label", "") or "").strip()[:120]
+            mf_kind = str(raw_mf.get("kind", "event") or "event").strip().lower()
+            if mf_kind not in _VALID_MICRO_FOLLOWUP_KINDS:
+                mf_kind = "event"
+            try:
+                mf_hours = float(raw_mf.get("check_in_hours", 12.0) or 12.0)
+            except (TypeError, ValueError):
+                mf_hours = 12.0
+            mf_hours = max(1.0, min(168.0, mf_hours))
+            mf_note = str(raw_mf.get("note", "") or "").strip()[:200]
+            if mf_label:
+                micro_followup = {
+                    "kind": mf_kind,
+                    "label": mf_label,
+                    "check_in_hours": mf_hours,
+                    "note": mf_note,
+                }
+
+        # 8.2 Couple culture (inside jokes, nicknames, rituals)
+        raw_cc = data.get("couple_culture")
+        couple_culture: dict[str, Any] = {}
+        if isinstance(raw_cc, dict):
+            raw_joke = raw_cc.get("inside_joke")
+            if isinstance(raw_joke, dict):
+                phrase = str(raw_joke.get("phrase", "") or "").strip()[:100]
+                ctx = str(raw_joke.get("context", "") or "").strip()[:180]
+                if phrase:
+                    couple_culture["inside_joke"] = {"phrase": phrase, "context": ctx}
+            u_nick = str(raw_cc.get("user_nickname", "") or "").strip()[:48]
+            c_nick = str(raw_cc.get("companion_nickname", "") or "").strip()[:48]
+            if u_nick:
+                couple_culture["user_nickname"] = u_nick
+            if c_nick:
+                couple_culture["companion_nickname"] = c_nick
+            raw_rit = raw_cc.get("ritual")
+            if isinstance(raw_rit, dict):
+                r_name = str(raw_rit.get("name", "") or "").strip()[:80]
+                r_hint = str(raw_rit.get("prompt_hint", "") or "").strip()[:200]
+                if r_name and r_hint:
+                    days_val = raw_rit.get("days_of_week")
+                    try:
+                        r_hour = max(0, min(23, int(raw_rit.get("hour", 21) or 21)))
+                    except (TypeError, ValueError):
+                        r_hour = 21
+                    couple_culture["ritual"] = {
+                        "name": r_name,
+                        "days_of_week": days_val if days_val is not None else [0, 1, 2, 3, 4, 5, 6],
+                        "hour": r_hour,
+                        "prompt_hint": r_hint,
+                    }
+
         return TurnSidecarResult(
             sentiment=sentiment,
             intensity=intensity,
@@ -332,6 +404,8 @@ class TurnSidecar:
             attunement_observations=attunement_observations,
             narrative_arc=narrative_arc,
             crystallization_candidate=crystallization_candidate,
+            micro_followup=micro_followup,
+            couple_culture=couple_culture,
         )
 
     @classmethod

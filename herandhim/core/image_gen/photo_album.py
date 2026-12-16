@@ -13,10 +13,13 @@ Layout under ``~/.herandhim/context/photos/``:
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
 import shutil
+import tempfile
+import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -62,8 +65,18 @@ class PhotoAlbum:
             return []
 
     def _save_index(self, entries: list[dict[str, Any]]) -> None:
-        with open(self._index_path, "w", encoding="utf-8") as f:
-            json.dump(entries, f, indent=2, ensure_ascii=False)
+        os.makedirs(self.root, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".album_index_", suffix=".tmp", dir=self.root)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(entries, f, indent=2, ensure_ascii=False)
+            os.replace(tmp, self._index_path)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
 
     # ── Reference images ─────────────────────────────────────────────────
 
@@ -119,7 +132,17 @@ class PhotoAlbum:
 
     # ── Save ─────────────────────────────────────────────────────────────
 
-    def add(self, src_path: str, *, kind: str, prompt: str, metadata: dict[str, Any]) -> str:
+    def add(
+        self,
+        src_path: str,
+        *,
+        kind: str,
+        prompt: str,
+        metadata: dict[str, Any],
+        caption: str = "",
+        pinned: bool = False,
+        owner: str = "companion",
+    ) -> str:
         """Move a freshly generated image into the album and index it.
 
         Returns the new absolute path inside the album.
@@ -131,6 +154,9 @@ class PhotoAlbum:
         ext = os.path.splitext(src_path)[1] or ".jpg"
         name = f"{now.strftime('%Y-%m-%d_%H%M%S')}_{kind}{ext}"
         dst = os.path.join(self.root, name)
+        if os.path.exists(dst) and os.path.realpath(src_path) != os.path.realpath(dst):
+            name = f"{now.strftime('%Y-%m-%d_%H%M%S')}_{uuid.uuid4().hex[:4]}_{kind}{ext}"
+            dst = os.path.join(self.root, name)
 
         if os.path.dirname(os.path.realpath(src_path)) != os.path.realpath(self.root):
             shutil.move(src_path, dst)
@@ -138,9 +164,15 @@ class PhotoAlbum:
             dst = src_path
 
         entry = {
+            "id": uuid.uuid4().hex[:10],
             "filename": os.path.basename(dst),
             "path": dst,
             "kind": kind,
+            "owner": owner,
+            "caption": (caption or "").strip()[:240],
+            "pinned": bool(pinned),
+            "throwback_count": 0,
+            "last_throwback_at": "",
             "timestamp": now.isoformat(timespec="seconds"),
             "prompt": prompt,
             **metadata,
@@ -149,6 +181,114 @@ class PhotoAlbum:
         entries.append(entry)
         self._save_index(entries)
         return dst
+
+    def add_user_photo_bytes(
+        self,
+        data: bytes,
+        *,
+        mime: str = "image/jpeg",
+        caption: str = "",
+        pinned: bool = False,
+        metadata: dict[str, Any] | None = None,
+        timestamp: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Store a photo the user sent in the shared album with memory caption."""
+        now = timestamp or datetime.now()
+        if now.tzinfo is not None:
+            now = now.replace(tzinfo=None)
+        ext = ".png" if "png" in mime.lower() else (".webp" if "webp" in mime.lower() else ".jpg")
+        name = f"{now.strftime('%Y-%m-%d_%H%M%S')}_{uuid.uuid4().hex[:4]}_user{ext}"
+        dst = os.path.join(self.root, name)
+        with open(dst, "wb") as f:
+            f.write(data)
+        entry: dict[str, Any] = {
+            "id": uuid.uuid4().hex[:10],
+            "filename": name,
+            "path": dst,
+            "kind": "user_photo",
+            "owner": "user",
+            "caption": (caption or "").strip()[:240],
+            "pinned": bool(pinned),
+            "throwback_count": 0,
+            "last_throwback_at": "",
+            "timestamp": now.isoformat(timespec="seconds"),
+            "prompt": "",
+            **(metadata or {}),
+        }
+        entries = self._load_index()
+        entries.append(entry)
+        self._save_index(entries)
+        return entry
+
+    def add_user_photo_data_url(
+        self,
+        data_url: str,
+        *,
+        caption: str = "",
+        pinned: bool = False,
+        metadata: dict[str, Any] | None = None,
+        timestamp: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Decode a ``data:image/...;base64,...`` URL from chat and store in album."""
+        raw_url = (data_url or "").strip()
+        if not raw_url.startswith("data:") or "," not in raw_url:
+            return None
+        header, b64_payload = raw_url.split(",", 1)
+        mime = "image/jpeg"
+        if ";" in header:
+            mime = header[5:].split(";", 1)[0].strip() or mime
+        try:
+            raw_bytes = base64.b64decode(b64_payload, validate=False)
+        except Exception:
+            return None
+        if not raw_bytes:
+            return None
+        return self.add_user_photo_bytes(
+            raw_bytes,
+            mime=mime,
+            caption=caption,
+            pinned=pinned,
+            metadata=metadata,
+            timestamp=timestamp,
+        )
+
+    @staticmethod
+    def _matches_ref(entry: dict[str, Any], photo_ref: str) -> bool:
+        ref = (photo_ref or "").strip()
+        if not ref:
+            return False
+        return (
+            entry.get("id") == ref
+            or entry.get("filename") == ref
+            or entry.get("path") == ref
+        )
+
+    def get_entry(self, photo_ref: str) -> dict[str, Any] | None:
+        for e in self._load_index():
+            if self._matches_ref(e, photo_ref):
+                return e
+        return None
+
+    def pin(self, photo_ref: str, *, pinned: bool = True, caption: str | None = None) -> bool:
+        """Pin (or unpin) a photo so retention cleanup never deletes it."""
+        entries = self._load_index()
+        changed = False
+        for e in entries:
+            if self._matches_ref(e, photo_ref):
+                e["pinned"] = bool(pinned)
+                if caption is not None:
+                    e["caption"] = str(caption).strip()[:240]
+                changed = True
+                break
+        if changed:
+            self._save_index(entries)
+        return changed
+
+    def unpin(self, photo_ref: str) -> bool:
+        return self.pin(photo_ref, pinned=False)
+
+    def list_pinned(self) -> list[dict[str, Any]]:
+        return [e for e in self._load_index() if bool(e.get("pinned", False))]
 
     # ── Query ────────────────────────────────────────────────────────────
 
@@ -174,17 +314,90 @@ class PhotoAlbum:
                 return e
         return None
 
+    def throwback_candidates(
+        self,
+        *,
+        now: datetime | None = None,
+        min_age_days: int = 14,
+        cooldown_days: int = 30,
+        prefer_pinned: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Return past album entries suitable for a throwback memory message."""
+        cur = now or datetime.now()
+        if cur.tzinfo is not None:
+            cur = cur.replace(tzinfo=None)
+        min_age = timedelta(days=max(0, int(min_age_days)))
+        cd = timedelta(days=max(1, int(cooldown_days)))
+
+        out: list[dict[str, Any]] = []
+        for e in self._load_index():
+            path = str(e.get("path") or "")
+            if not path or not os.path.isfile(path):
+                continue
+            try:
+                ts = datetime.fromisoformat(str(e.get("timestamp") or ""))
+                if ts.tzinfo is not None:
+                    ts = ts.replace(tzinfo=None)
+            except ValueError:
+                continue
+            if (cur - ts) < min_age:
+                continue
+            last_tb = str(e.get("last_throwback_at") or "")
+            if last_tb:
+                try:
+                    tb_dt = datetime.fromisoformat(last_tb)
+                    if tb_dt.tzinfo is not None:
+                        tb_dt = tb_dt.replace(tzinfo=None)
+                    if (cur - tb_dt) < cd:
+                        continue
+                except ValueError:
+                    pass
+            out.append(e)
+
+        out.sort(
+            key=lambda e: (
+                0 if (prefer_pinned and bool(e.get("pinned", False))) else 1,
+                int(e.get("throwback_count") or 0),
+                str(e.get("timestamp") or ""),
+            )
+        )
+        return out
+
+    def mark_throwback_sent(self, photo_ref: str, now: datetime | None = None) -> bool:
+        cur = now or datetime.now()
+        if cur.tzinfo is not None:
+            cur = cur.replace(tzinfo=None)
+        entries = self._load_index()
+        changed = False
+        for e in entries:
+            if self._matches_ref(e, photo_ref):
+                e["throwback_count"] = int(e.get("throwback_count") or 0) + 1
+                e["last_throwback_at"] = cur.isoformat(timespec="seconds")
+                changed = True
+                break
+        if changed:
+            self._save_index(entries)
+        return changed
+
     # ── Cleanup ──────────────────────────────────────────────────────────
 
-    def cleanup(self) -> int:
-        """Delete photos older than ``retention_days``. Returns count removed."""
-        cutoff = datetime.now() - timedelta(days=self.retention_days)
+    def cleanup(self, now: datetime | None = None) -> int:
+        """Delete unpinned photos older than ``retention_days``. Returns count removed."""
+        cur = now or datetime.now()
+        if cur.tzinfo is not None:
+            cur = cur.replace(tzinfo=None)
+        cutoff = cur - timedelta(days=self.retention_days)
         entries = self._load_index()
         keep: list[dict[str, Any]] = []
         removed = 0
         for e in entries:
+            if bool(e.get("pinned", False)):
+                keep.append(e)
+                continue
             try:
                 ts = datetime.fromisoformat(e["timestamp"])
+                if ts.tzinfo is not None:
+                    ts = ts.replace(tzinfo=None)
             except (KeyError, ValueError):
                 keep.append(e)
                 continue

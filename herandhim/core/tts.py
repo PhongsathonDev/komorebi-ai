@@ -43,11 +43,18 @@ silently falls back to text — a reply is never dropped.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+import json
 import logging
+import os
+from pathlib import Path
 import random
 import re
 import subprocess
-from dataclasses import dataclass
+import tempfile
+import threading
+import time
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +65,16 @@ _ELEVENLABS_DEFAULT_MODEL = "eleven_multilingual_v2"
 _DEFAULT_PIPER_VOICE = "zh_CN-huayan-medium"
 _DEFAULT_KOKORO_VOICE = "zf_xiaobei"
 _DEFAULT_KOKORO_LANG = "z"  # Mandarin
+_DEFAULT_EDGE_THAI_FEMALE = "th-TH-PremwadeeNeural"
+_DEFAULT_EDGE_THAI_MALE = "th-TH-NiwatNeural"
+_DEFAULT_EDGE_EN_VOICE = "en-US-JennyNeural"
 
-_VALID_PROVIDERS = ("auto", "elevenlabs", "local")
+_VALID_PROVIDERS = ("auto", "elevenlabs", "local", "edge")
+_THAI_CHAR_RE = re.compile(r"[\u0e00-\u0e7f]")
+_THAI_LAUGH_RE = re.compile(r"(?<!\d)5{3,}(?!\d)")
+_THAI_STRETCH_RE = re.compile(r"([\u0e01-\u0e2e\u0e30-\u0e47])\1{3,}")
+_VOICE_SURPRISE_LOCK = threading.Lock()
+_STAGE_ORDER = ("just_met", "getting_close", "dating", "deeply_bonded")
 
 _NO_KEY_MSG = (
     "Voice replies are not enabled yet.\n\n"
@@ -116,8 +131,19 @@ def _get_key() -> str | None:
     return config.get("elevenlabs", "apiKey", env="ELEVENLABS_API_KEY") or None
 
 
-def _get_elevenlabs_voice() -> str:
+def is_thai_text(text: str) -> bool:
+    """True when *text* contains Thai script characters."""
+    return bool(_THAI_CHAR_RE.search(text or ""))
+
+
+def _get_elevenlabs_voice(text: str = "") -> str:
     from .. import config
+    if is_thai_text(text):
+        th_voice = config.get_str(
+            "elevenlabs", "thaiVoiceId", env="HERANDHIM_ELEVENLABS_THAI_VOICE_ID",
+        )
+        if th_voice:
+            return th_voice
     return config.get_str("elevenlabs", "voiceId") or _ELEVENLABS_DEFAULT_VOICE
 
 
@@ -126,13 +152,18 @@ def _get_elevenlabs_model() -> str:
     return config.get_str("elevenlabs", "model") or _ELEVENLABS_DEFAULT_MODEL
 
 
-def _get_local_settings() -> tuple[str, str]:
+def _get_local_settings(text: str = "") -> tuple[str, str]:
     """Returns (engine, voice) for the local path."""
     from .. import config
     engine = (config.get_str("tts", "local", "engine") or "piper").strip().lower()
-    voice = config.get_str("tts", "local", "voice", env="HERANDHIM_TTS_LOCAL_VOICE") \
-        or _DEFAULT_PIPER_VOICE
-    return engine, voice
+    explicit = config.get_str("tts", "local", "voice", env="HERANDHIM_TTS_LOCAL_VOICE")
+    if explicit:
+        return engine, explicit
+    if is_thai_text(text):
+        th_voice = config.get_str("tts", "local", "thaiVoice", env="HERANDHIM_TTS_LOCAL_THAI_VOICE")
+        if th_voice:
+            return engine, th_voice
+    return engine, _DEFAULT_PIPER_VOICE
 
 
 # ── Local (Piper / Kokoro) ────────────────────────────────────────────────────
@@ -205,11 +236,11 @@ def _resolve_piper_voice(voice: str) -> str:
     return str(path)
 
 
-def _get_piper_voice():
+def _get_piper_voice(text: str = ""):
     global _piper_voice, _piper_voice_key
     from piper import PiperVoice
 
-    _engine, voice = _get_local_settings()
+    _engine, voice = _get_local_settings(text)
     if _piper_voice is None or _piper_voice_key != voice:
         path = _resolve_piper_voice(voice)
         logger.info("[TTS] Loading Piper voice %s", path)
@@ -223,7 +254,7 @@ def _synthesize_piper(text: str) -> bytes:
     import io
     import wave
 
-    voice = _get_piper_voice()
+    voice = _get_piper_voice(text)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav_file:
         # piper-tts >= 1.3 has synthesize_wav; 1.2 writes via synthesize.
@@ -297,7 +328,7 @@ def synthesize_local(text: str) -> VoiceClip:
     Returns OGG/Opus when ffmpeg is available, plain WAV otherwise
     (fine for local playback, not accepted for Telegram voice notes).
     """
-    engine, _voice = _get_local_settings()
+    engine, _voice = _get_local_settings(text)
     wav = _synthesize_kokoro(text) if engine == "kokoro" else _synthesize_piper(text)
     if _ffmpeg_available():
         return VoiceClip(data=_wav_to_ogg(wav), format="ogg")
@@ -311,18 +342,64 @@ async def _synthesize_local_async(text: str) -> VoiceClip:
     return await asyncio.to_thread(synthesize_local, text)
 
 
+# ── Edge Neural TTS (Thai / Multilingual) ─────────────────────────────────────
+
+
+def edge_available() -> bool:
+    """True when ``edge-tts`` is importable for neural Thai/multilingual speech."""
+    try:
+        import edge_tts  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def resolve_edge_voice(text: str = "") -> str:
+    """Resolve an Edge Neural voice name, preferring Thai neural voices for Thai."""
+    from .. import config
+    explicit = config.get_str("tts", "edge", "voice", env="HERANDHIM_TTS_EDGE_VOICE")
+    if explicit:
+        return explicit
+    lang = (config.get_str("agent", "language", default="") or "").strip().lower()
+    if is_thai_text(text) or lang == "th":
+        gender = (config.get_str("companion", "gender", default="female") or "female").strip().lower()
+        if gender in ("male", "boyfriend", "m", "ผู้ชาย", "แฟนหนุ่ม"):
+            return _DEFAULT_EDGE_THAI_MALE
+        return _DEFAULT_EDGE_THAI_FEMALE
+    return _DEFAULT_EDGE_EN_VOICE
+
+
+async def _synthesize_edge_async(text: str) -> VoiceClip:
+    import edge_tts
+
+    voice = resolve_edge_voice(text)
+    comm = edge_tts.Communicate(text, voice)
+    chunks: list[bytes] = []
+    async for chunk in comm.stream():
+        if isinstance(chunk, dict) and chunk.get("type") == "audio":
+            data = chunk.get("data")
+            if data:
+                chunks.append(data)
+    audio_bytes = b"".join(chunks)
+    if not audio_bytes:
+        raise RuntimeError(f"edge-tts produced empty audio for voice {voice}")
+    return VoiceClip(data=audio_bytes, format="mp3")
+
+
 # ── ElevenLabs (cloud) ────────────────────────────────────────────────────────
 
 
 async def _synthesize_elevenlabs_async(key: str, text: str) -> VoiceClip:
     import httpx
 
-    url = f"{_ELEVENLABS_API}/{_get_elevenlabs_voice()}?output_format=mp3_44100_128"
-    body = {
+    url = f"{_ELEVENLABS_API}/{_get_elevenlabs_voice(text)}?output_format=mp3_44100_128"
+    body: dict[str, Any] = {
         "text": text,
         "model_id": _get_elevenlabs_model(),
         "voice_settings": {"stability": 0.5, "similarity_boost": 0.75, "style": 0.3},
     }
+    if is_thai_text(text):
+        body["language_code"] = "th"
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(url, json=body, headers={"xi-api-key": key})
         resp.raise_for_status()
@@ -339,6 +416,8 @@ async def synthesize_async(text: str) -> VoiceClip | None:
     configured. Raises when the selected provider exists but fails and no
     fallback is available.
     """
+    from .. import config
+
     provider = _get_provider()
     key = _get_key()
 
@@ -347,13 +426,19 @@ async def synthesize_async(text: str) -> VoiceClip | None:
             return None
         return await _synthesize_local_async(text)
 
+    if provider == "edge":
+        if not edge_available():
+            return None
+        return await _synthesize_edge_async(text)
+
     if provider == "elevenlabs":
         if not key:
             return None
         return await _synthesize_elevenlabs_async(key, text)
 
     # auto: ElevenLabs when a key is set, local otherwise; local also covers
-    # for ElevenLabs when the cloud call blows up.
+    # for ElevenLabs when the cloud call blows up. Edge neural TTS activates in
+    # auto mode only when explicitly opted in via tts.edge.enabled = true.
     if key:
         try:
             return await _synthesize_elevenlabs_async(key, text)
@@ -361,9 +446,14 @@ async def synthesize_async(text: str) -> VoiceClip | None:
             if local_available():
                 logger.warning("[TTS] ElevenLabs failed (%s); falling back to local", exc)
                 return await _synthesize_local_async(text)
+            if config.get_bool("tts", "edge", "enabled", default=False) and edge_available():
+                logger.warning("[TTS] ElevenLabs failed (%s); falling back to edge", exc)
+                return await _synthesize_edge_async(text)
             raise
     if local_available():
         return await _synthesize_local_async(text)
+    if config.get_bool("tts", "edge", "enabled", default=False) and edge_available():
+        return await _synthesize_edge_async(text)
     return None
 
 
@@ -440,6 +530,153 @@ _UNSPEAKABLE_RE = re.compile(
 
 
 def strip_for_speech(text: str) -> str:
-    """Clean a chat reply into speakable text (emoji/markdown removed)."""
+    """Clean a chat reply into speakable text (emoji/markdown removed, Thai chat normalized)."""
     cleaned = _UNSPEAKABLE_RE.sub("", text or "")
+    if is_thai_text(cleaned) or _THAI_LAUGH_RE.search(cleaned):
+        cleaned = _THAI_LAUGH_RE.sub("ฮ่าๆ", cleaned)
+        cleaned = _THAI_STRETCH_RE.sub(r"\1\1", cleaned)
     return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+
+
+# ── Emotional Voice Surprise Ledger & Gating (8.4) ───────────────────────────
+
+
+def _stage_rank(stage: str) -> int:
+    s = (stage or "just_met").strip().lower()
+    return _STAGE_ORDER.index(s) if s in _STAGE_ORDER else 0
+
+
+class VoiceSurpriseLedger:
+    """Persisted per-session cooldown ledger for emotional voice surprises."""
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self._explicit_path = Path(path) if path is not None else None
+
+    @property
+    def path(self) -> Path:
+        if self._explicit_path is not None:
+            return self._explicit_path
+        from .. import config
+        return config.HERANDHIM_HOME / "context" / "voice_surprise_state.json"
+
+    def _load_unlocked(self) -> dict[str, Any]:
+        p = self.path
+        if not p.is_file():
+            return {"sessions": {}}
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("sessions"), dict):
+                return raw
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+        return {"sessions": {}}
+
+    def _save_unlocked(self, data: dict[str, Any]) -> None:
+        p = self.path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2, ensure_ascii=False)
+                fh.write("\n")
+            os.replace(tmp_name, p)
+        finally:
+            if os.path.exists(tmp_name):
+                try:
+                    os.remove(tmp_name)
+                except OSError:
+                    pass
+
+    def can_send(
+        self,
+        session_id: str,
+        *,
+        cooldown_hours: float = 24.0,
+        now_ts: float | None = None,
+    ) -> bool:
+        sid = session_id or "default"
+        cur_ts = time.time() if now_ts is None else float(now_ts)
+        with _VOICE_SURPRISE_LOCK:
+            data = self._load_unlocked()
+            rec = data.get("sessions", {}).get(sid) or {}
+            last_ts = float(rec.get("last_sent_ts") or 0.0)
+        if last_ts <= 0.0:
+            return True
+        return (cur_ts - last_ts) >= max(1.0, float(cooldown_hours)) * 3600.0
+
+    def record_sent(
+        self,
+        session_id: str,
+        *,
+        reason: str = "",
+        now_ts: float | None = None,
+    ) -> None:
+        sid = session_id or "default"
+        cur_ts = time.time() if now_ts is None else float(now_ts)
+        with _VOICE_SURPRISE_LOCK:
+            data = self._load_unlocked()
+            sessions = data.setdefault("sessions", {})
+            rec = sessions.get(sid) if isinstance(sessions.get(sid), dict) else {}
+            rec["last_sent_ts"] = cur_ts
+            rec["last_reason"] = reason
+            rec["count"] = int(rec.get("count") or 0) + 1
+            sessions[sid] = rec
+            self._save_unlocked(data)
+
+
+def evaluate_voice_surprise(
+    text: str,
+    *,
+    session_id: str = "default",
+    trigger: str = "",
+    hour: int | None = None,
+    user_high_distress: bool = False,
+    is_birthday: bool = False,
+    is_anniversary: bool = False,
+    stage: str = "dating",
+    enabled: bool | None = None,
+    cooldown_hours: float | None = None,
+    max_chars: int | None = None,
+    ledger: VoiceSurpriseLedger | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Decide whether to upgrade a reply/proactive message into an emotional voice surprise."""
+    from .. import config
+
+    is_enabled = config.voice_surprise_enabled() if enabled is None else bool(enabled)
+    if not is_enabled:
+        return {"send_voice": False, "reason": "disabled", "speech_text": ""}
+
+    speech = strip_for_speech(text)
+    if not speech:
+        return {"send_voice": False, "reason": "empty_speech", "speech_text": ""}
+
+    cap = config.voice_surprise_max_chars() if max_chars is None else int(max_chars)
+    if len(speech) > cap:
+        return {"send_voice": False, "reason": "too_long", "speech_text": ""}
+
+    rank = _stage_rank(stage)
+    if rank < _stage_rank("getting_close"):
+        return {"send_voice": False, "reason": "stage_too_early", "speech_text": ""}
+
+    reason = ""
+    if is_birthday:
+        reason = "birthday"
+    elif is_anniversary:
+        if rank < _stage_rank("dating"):
+            return {"send_voice": False, "reason": "anniversary_requires_dating", "speech_text": ""}
+        reason = "anniversary"
+    elif trigger == "late_night_comfort" or (
+        user_high_distress and hour is not None and (int(hour) >= 20 or int(hour) < 5)
+    ):
+        reason = "late_night_comfort"
+
+    if not reason:
+        return {"send_voice": False, "reason": "not_special_moment", "speech_text": ""}
+
+    cd = config.voice_surprise_cooldown_hours() if cooldown_hours is None else float(cooldown_hours)
+    st = ledger or VoiceSurpriseLedger()
+    if not st.can_send(session_id, cooldown_hours=cd, now_ts=now_ts):
+        return {"send_voice": False, "reason": "cooldown", "speech_text": ""}
+
+    return {"send_voice": True, "reason": reason, "speech_text": speech}

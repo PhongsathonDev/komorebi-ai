@@ -46,6 +46,7 @@ from .skill_loader import SkillRegistry
 from .tools import (
     AVAILABLE_TOOLS,
     BUCKET_LIST_TOOLS,
+    CO_EXPERIENCE_TOOLS,
     CRON_TOOLS,
     KNOWLEDGE_TOOL,
     MEMORY_TOOLS,
@@ -243,6 +244,7 @@ class Agent:
         self._pending_diary_ts: str | None = None
         self._pending_attunement_ids: list[str] = []
         self._pending_celebrated_arc_ids: list[str] = []
+        self._pending_joke_ids: list[str] = []
         self.idle_only_compaction: bool = config.get_bool(
             "agent", "idleOnlyCompaction", default=True,
         )
@@ -869,6 +871,8 @@ Don't repeat this if `bot_name` already exists in memory.
             tools = tools + WISHLIST_TOOLS
         if config.get_bool("agent", "bucketListEnabled", default=True):
             tools = tools + BUCKET_LIST_TOOLS
+        if config.get_bool("agent", "coExperienceEnabled", default=True):
+            tools = tools + CO_EXPERIENCE_TOOLS
         tools = tools + PERSONAL_DATE_TOOLS
         if self._web_search_enabled:
             tools = tools + [WEB_SEARCH_TOOL, MULTI_SEARCH_TOOL]
@@ -981,6 +985,7 @@ Don't repeat this if `bot_name` already exists in memory.
                         args.get("date", ""),
                         args.get("label", ""),
                         recurring=bool(args.get("recurring", False)),
+                        check_in_after=str(args.get("check_in_after") or ""),
                     )
                     result = (f"Date saved: {item.label} on {item.date} "
                               f"(id={item.id}, recurring={item.recurring})")
@@ -988,6 +993,44 @@ Don't repeat this if `bot_name` already exists in memory.
                     result = ("Invalid date — pass YYYY-MM-DD (resolve relative "
                               "dates like 'next Thursday' against the current "
                               "date in your context first).")
+            elif func_name == "co_experience":
+                from .co_experience import CoExperienceStore
+                sid = getattr(self, "_session_id", None) or self.session_id or "default"
+                action = str(args.get("action") or "status").strip().lower()
+                title = str(args.get("title") or "").strip()
+                notes = str(args.get("notes") or "").strip()
+                try:
+                    dur = int(args.get("duration_minutes") or (25 if action == "start_focus" else 60))
+                except (TypeError, ValueError):
+                    dur = 25 if action == "start_focus" else 60
+                store = CoExperienceStore()
+                if action == "start_focus":
+                    sess = store.start_focus(sid, title=title, duration_minutes=dur, notes=notes)
+                    if self._cron_manager is not None and hasattr(self._cron_manager, "schedule_co_experience_checkin"):
+                        try:
+                            from datetime import datetime as _dt
+                            self._cron_manager.schedule_co_experience_checkin(
+                                sid, _dt.fromisoformat(sess.check_in_at),
+                            )
+                        except Exception:
+                            pass
+                    result = (
+                        f"Started focus round #{sess.round_num} for {sess.duration_minutes}m "
+                        f"('{sess.title}'). Check-in scheduled at {sess.check_in_at}."
+                    )
+                elif action in ("start_watch", "start_listen"):
+                    mode = "watch_party" if action == "start_watch" else "listen_party"
+                    sess = store.start_media_party(sid, mode=mode, title=title, duration_minutes=dur, notes=notes)
+                    result = f"Started {sess.mode}: '{sess.title}' ({sess.duration_minutes}m)."
+                elif action == "stop":
+                    sess = store.end_session(sid)
+                    result = f"Ended {sess.mode}: '{sess.title}'." if sess else "No active co-experience session."
+                else:
+                    sess = store.get_active(sid)
+                    result = (
+                        f"Active {sess.mode}: '{sess.title}' (round {sess.round_num}, check_in_at={sess.check_in_at})."
+                        if sess else "No active co-experience session."
+                    )
             elif func_name == "list_dates":
                 from .personal_dates import PersonalDates
                 dates = PersonalDates().all()
@@ -1831,6 +1874,26 @@ Don't repeat this if `bot_name` already exists in memory.
                         if _nar_dir:
                             _add(2, _nar_dir)
                             self._pending_celebrated_arc_ids = _nar_celeb
+
+                # Phase 8.2 Couple Culture & 8.3 Co-Experience
+                if not crisis_active and hasattr(self, "memory") and hasattr(self.memory, "couple_culture"):
+                    _cc_dir, _cc_joke_ids = self.memory.couple_culture.format_for_volatile(
+                        stage=_stage_now if "_stage_now" in locals() else self.memory.relationship.get_stage(),
+                        is_thai=(_ll == "th"),
+                        now=bot_now,
+                    )
+                    if _cc_dir:
+                        _add(2, _cc_dir)
+                        self._pending_joke_ids = _cc_joke_ids
+                if not crisis_active:
+                    from .co_experience import CoExperienceStore
+                    _co_dir = CoExperienceStore().format_for_volatile(
+                        self.session_id or "default",
+                        is_thai=(_ll == "th"),
+                        now=bot_now,
+                    )
+                    if _co_dir:
+                        _add(1, _co_dir)
             except Exception:
                 pass
         except Exception:
@@ -2320,6 +2383,44 @@ Don't repeat this if `bot_name` already exists in memory.
                 except Exception:
                     pass
 
+            # Phase 8.1 Micro Follow-up Engine & 8.2 Couple Culture
+            mf = getattr(parsed, "micro_followup", None) or {}
+            if isinstance(mf, dict) and mf.get("label"):
+                try:
+                    from datetime import timedelta
+                    from .personal_dates import PersonalDates
+                    hours = float(mf.get("check_in_hours") or 12.0)
+                    check_dt = datetime.now() + timedelta(hours=max(1.0, min(168.0, hours)))
+                    check_iso = check_dt.isoformat(timespec="seconds")
+                    mf_kind = str(mf.get("kind") or "event").strip().lower()
+                    mf_label = str(mf["label"]).strip()
+                    mf_note = str(mf.get("note") or "").strip()
+                    if mf_kind == "craving" and hasattr(self, "_wishlist"):
+                        self._wishlist.add(
+                            mf_label,
+                            urgency="high" if hours <= 24 else "medium",
+                            check_in_after=check_iso,
+                            kind="craving",
+                        )
+                    else:
+                        PersonalDates().add_ephemeral_followup(
+                            mf_label,
+                            check_in_after=check_iso,
+                            kind=mf_kind if mf_kind in ("appointment", "health", "ephemeral") else "ephemeral",
+                            note=mf_note,
+                        )
+                except Exception:
+                    pass
+
+            if getattr(parsed, "couple_culture", None) and hasattr(self.memory, "couple_culture"):
+                try:
+                    self.memory.couple_culture.apply_sidecar(
+                        parsed,
+                        stage=self.memory.relationship.get_stage(),
+                    )
+                except Exception:
+                    pass
+
         except Exception:
             logger.debug("Affect persistence failed (non-fatal)", exc_info=True)
 
@@ -2364,6 +2465,7 @@ Don't repeat this if `bot_name` already exists in memory.
         self._pending_diary_ts = None
         self._pending_attunement_ids.clear()
         self._pending_celebrated_arc_ids.clear()
+        self._pending_joke_ids.clear()
         self._absence_hours = 0.0
         self._session_start_ts = time.time()
         self._init_system_prompt()
@@ -2567,9 +2669,62 @@ Don't repeat this if `bot_name` already exists in memory.
                 pass
             self._pending_celebrated_arc_ids = []
 
+        if getattr(self, "_pending_joke_ids", None) and hasattr(self, "memory") and hasattr(self.memory, "couple_culture"):
+            try:
+                self.memory.couple_culture.detect_used_jokes(response_text, self._pending_joke_ids)
+            except Exception:
+                pass
+            self._pending_joke_ids = []
+
         self._update_affect(user_input, response_text)
         self._maybe_clear_history_after_turn()
         return response_text
+
+    def is_special_voice_moment(
+        self,
+        now: datetime | None = None,
+        *,
+        user_text: str = "",
+    ) -> dict[str, bool]:
+        """Return special-occasion flags for Phase 8.4 emotional voice surprises."""
+        from . import safety as _safety
+        from . import timectx
+        cur = now or timectx.now_in_bot_tz()
+        today = cur.date()
+        is_birthday = False
+        is_anniversary = False
+        try:
+            from .personal_dates import PersonalDates
+            for hit in PersonalDates().today_hits(today=today):
+                lbl = (hit.label or "").lower()
+                if any(w in lbl for w in ("birthday", "วันเกิด", "hbd", "เกิด", "生日")):
+                    is_birthday = True
+                if any(w in lbl for w in ("anniversary", "ครบรอบ", "เป็นแฟน", "คบ", "周年")):
+                    is_anniversary = True
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "memory") and hasattr(self.memory, "milestones"):
+                is_spec, label = self.memory.milestones.is_special_day(today=today)
+                if is_spec:
+                    lbl = (label or "").lower()
+                    if any(w in lbl for w in ("anniversary", "ครบรอบ", "dating", "first")):
+                        is_anniversary = True
+        except Exception:
+            pass
+        high_distress = bool(getattr(self, "_last_user_high_distress", False))
+        if not high_distress and user_text:
+            if _safety._DISTRESS_RE.search(user_text) or re.search(
+                r"(เหนื่อยมาก|ไม่ไหวแล้ว|หมดแรง|ท้อมาก|เครียดมาก|exhausted|so tired|burnout)",
+                user_text,
+                re.IGNORECASE,
+            ):
+                high_distress = True
+        return {
+            "is_birthday": is_birthday,
+            "is_anniversary": is_anniversary,
+            "user_high_distress": high_distress,
+        }
 
     def chat(self, user_input: str | list, **kwargs) -> str:
         """Send *user_input* to the LLM and return the final text response.
