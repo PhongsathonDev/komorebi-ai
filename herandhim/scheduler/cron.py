@@ -49,6 +49,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 if TYPE_CHECKING:
+    from ..channels.line_bot import LineBot
     from ..channels.telegram_bot import TelegramBot
     from ..session_manager import SessionManager
 
@@ -81,10 +82,12 @@ class CronScheduler:
         jobs_path: str | None = None,
         telegram_bot: "TelegramBot | None" = None,
         timezone: str | None = None,
+        line_bot: "LineBot | None" = None,
     ) -> None:
         self._sm = session_manager
         self._jobs_path = jobs_path or _default_jobs_path()
         self._telegram_bot = telegram_bot
+        self._line_bot = line_bot
         self._timezone = timezone or "UTC"
         self._scheduler = AsyncIOScheduler(timezone=self._timezone)
         self._dynamic_jobs_lock = threading.Lock()
@@ -92,6 +95,10 @@ class CronScheduler:
     def set_telegram_bot(self, bot: "TelegramBot") -> None:
         """Late-bind the Telegram bot (used when bot is created after CronScheduler)."""
         self._telegram_bot = bot
+
+    def set_line_bot(self, bot: "LineBot | None") -> None:
+        """Late-bind the LINE bot (used when LINE starts alongside/after CronScheduler)."""
+        self._line_bot = bot
 
     # ── YAML loading ─────────────────────────────────────────────────────────
 
@@ -135,6 +142,14 @@ class CronScheduler:
             except Exception as exc:
                 logger.error(
                     "[CronScheduler] Failed to deliver job '%s' to Telegram: %s", job_id, exc
+                )
+        elif deliver_to == "line" and chat_id and self._line_bot:
+            try:
+                header = f"📋 Cron job: {job_id}\n\n"
+                await self._line_bot.send_message(str(chat_id), header + (response or ""))
+            except Exception as exc:
+                logger.error(
+                    "[CronScheduler] Failed to deliver job '%s' to LINE: %s", job_id, exc
                 )
 
     # ── Scheduler lifecycle ──────────────────────────────────────────────────

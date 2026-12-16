@@ -346,17 +346,26 @@ def _run_foreground(args) -> None:
         print("[HerAndHim] run_command tool is off (tools.runCommand=auto on a "
               "network-exposed dashboard). Set tools.runCommand: true to enable it.")
 
-    # Auto-start the Telegram bot when a token is configured. Without one, the
-    # web dashboard runs on its own (you can add a token later in the browser).
-    tg_token = config.get_str("channels", "telegram", "token", default="")
+    # Auto-start configured messaging channels (Telegram and/or LINE). Without
+    # credentials, the web dashboard runs on its own (you can add them later).
+    startup_channels: list[str] = []
+    tg_token = config.get_str("channels", "telegram", "token", env="TELEGRAM_BOT_TOKEN", default="")
     if tg_token:
-        from .server import start_telegram
+        startup_channels.append("telegram")
+
+    line_secret = config.get_str("channels", "line", "channelSecret", env="LINE_CHANNEL_SECRET", default="")
+    line_token = config.get_str("channels", "line", "channelAccessToken", env="LINE_CHANNEL_ACCESS_TOKEN", default="")
+    if line_secret and line_token:
+        startup_channels.append("line")
+
+    if startup_channels and provider is not None:
+        from .server import start_channels
         from .web import app as web_app_module
-        print("[HerAndHim] Starting Telegram bot…")
+        print(f"[HerAndHim] Starting channels: {', '.join(startup_channels)}…")
 
         @app.on_event("startup")
-        async def _start_telegram():
-            bots = await start_telegram(provider, fastapi_app=app)
+        async def _start_configured_channels():
+            bots = await start_channels(provider, startup_channels, fastapi_app=app)
             web_app_module._active_bots.extend(bots)
 
     print(f"[HerAndHim] Web dashboard: http://localhost:{port}")

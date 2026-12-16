@@ -35,6 +35,7 @@ from ..core import lang as _lang
 from ..core import proactive_state as _pstate
 
 if TYPE_CHECKING:
+    from ..channels.line_bot import LineBot
     from ..channels.telegram_bot import TelegramBot
     from ..session_manager import SessionManager
 
@@ -418,14 +419,6 @@ def _build_prompt(
         )
         return "\n".join(parts)
 
-    if _lang.is_thai():
-        weekday = _WEEKDAYS_TH[now.weekday()]
-        return (
-            f"ตอนนี้เป็น{weekday} เวลา {time_str}\n"
-            f"ก่อนหน้านี้อีกฝ่ายเคยบ่นว่าอยากทำสิ่งนี้: \"{wish_text}\"\n"
-            "ลองทักไปชวนคุยถึงเรื่องนี้แบบเป็นธรรมชาติ ถามดูว่าอยากทำเมื่อไหร่ หรือตอนนี้ยังอยากทำอยู่ไหม\n"
-            "ห้ามพูดทื่อๆ ว่า \"เธอเคยบอกไว้ว่า...\" ให้เนียนๆ เหมือนจู่ๆ ก็นึกขึ้นมาได้เหมือนกัน"
-        )
     weekday = _WEEKDAYS_EN[now.weekday()]
     hint = _TIME_HINTS_EN[slot]
     parts = [
@@ -459,26 +452,45 @@ def _proactive_chat(agent, prompt: str) -> str:
 
 
 class ProactiveMessenger:
-    """Probabilistic proactive messaging via Telegram, with Soul Mate emotional gating."""
+    """Probabilistic proactive messaging via Telegram or LINE, with Soul Mate emotional gating."""
 
     def __init__(
         self,
         session_manager: "SessionManager",
-        telegram_bot: "TelegramBot",
+        telegram_bot: "TelegramBot | None" = None,
+        line_bot: "LineBot | None" = None,
     ) -> None:
         self._sm = session_manager
         self._telegram_bot = telegram_bot
+        self._line_bot = line_bot
         self._today: date | None = None
         self._today_count: int = 0
+        self._today_counts: dict[str, int] = {}
         self._running_tick: bool = False
+        self._running_channels: set[str] = set()
 
-    def _chat_session_id(self, chat_id: int) -> str:
+    def set_telegram_bot(self, telegram_bot: "TelegramBot | None") -> None:
+        self._telegram_bot = telegram_bot
+
+    def set_line_bot(self, line_bot: "LineBot | None") -> None:
+        self._line_bot = line_bot
+
+    def _chat_session_id(self, chat_id: int | str, channel: str = "telegram") -> str:
         """The session the USER is talking in — proactive messages belong in
         the same conversation, not a parallel one."""
+        if channel == "line":
+            try:
+                if self._line_bot is not None:
+                    return self._line_bot._session_id(str(chat_id))  # noqa: SLF001
+            except Exception:
+                pass
+            return f"line:{chat_id}"
         try:
-            return self._telegram_bot._session_id(chat_id)  # noqa: SLF001
+            if self._telegram_bot is not None:
+                return self._telegram_bot._session_id(int(chat_id))  # noqa: SLF001
         except Exception:
-            return f"telegram:{chat_id}"
+            pass
+        return f"telegram:{chat_id}"
 
     # ── Configuration helpers ────────────────────────────────────────────────
 
@@ -505,6 +517,19 @@ class ProactiveMessenger:
         if self._today != today:
             self._today = today
             self._today_count = 0
+            self._today_counts.clear()
+
+    def _channel_count(self, channel: str) -> int:
+        if channel == "telegram":
+            return max(self._today_count, self._today_counts.get("telegram", 0))
+        return self._today_counts.get(channel, 0)
+
+    def _increment_count(self, channel: str) -> int:
+        n = self._channel_count(channel) + 1
+        self._today_counts[channel] = n
+        if channel == "telegram":
+            self._today_count = n
+        return n
 
     def _in_quiet_hours(self, hour: int) -> bool:
         start, end = self._quiet_range()
@@ -513,26 +538,48 @@ class ProactiveMessenger:
         # Wrapping range (e.g. 23 – 7)
         return hour >= start or hour < end
 
-    async def _tick(self, chat_id: int) -> None:
+    def _can_deliver(self, channel: str) -> bool:
+        if channel == "line":
+            return self._line_bot is not None and self._line_bot.quota.can_push(1)
+        return self._telegram_bot is not None
+
+    async def _deliver_text(self, channel: str, chat_id: int | str, text: str) -> bool:
+        if channel == "line":
+            if self._line_bot is None:
+                return False
+            return bool(await self._line_bot.send_message(str(chat_id), text))
+        if self._telegram_bot is None:
+            return False
+        await self._telegram_bot.send_message(chat_id, text)
+        return True
+
+    async def _tick(self, chat_id: int | str, channel: str = "telegram") -> None:
         """Called every 5 minutes by APScheduler."""
-        if self._running_tick:
-            logger.debug("[Proactive] Previous tick still running — skipping.")
+        if channel in self._running_channels or (channel == "telegram" and self._running_tick):
+            logger.debug("[Proactive:%s] Previous tick still running — skipping.", channel)
             return
-        self._running_tick = True
+        self._running_channels.add(channel)
+        if channel == "telegram":
+            self._running_tick = True
         try:
             now = datetime.now()
             self._reset_if_new_day(now.date())
 
-            if self._today_count >= self._max_daily():
+            if self._channel_count(channel) >= self._max_daily():
                 return
 
             if self._in_quiet_hours(now.hour):
                 return
 
+            if not self._can_deliver(channel):
+                if channel == "line" and self._line_bot is not None:
+                    logger.info("[Proactive:line] Monthly LINE push quota reached — skipping tick.")
+                return
+
             # ── Wishlist preempt: if a wish is due, surface it instead of
             #    rolling a random proactive. Wish-driven nudges consume the
             #    same maxDaily budget as normal proactive messages.
-            if await self._maybe_send_wish(chat_id, now):
+            if await self._maybe_send_wish(chat_id, now, channel=channel):
                 return
 
             lo, hi = self._prob_range()
@@ -540,7 +587,7 @@ class ProactiveMessenger:
 
             # ── Soul Mate: emotional gating ──────────────────────────────────
             # Get sentiment context to adjust probability
-            session_id = self._chat_session_id(chat_id)
+            session_id = self._chat_session_id(chat_id, channel=channel)
             agent = self._sm.get(session_id)
             sentiment_ctx = _get_sentiment_context(agent) if agent else {}
 
@@ -549,16 +596,16 @@ class ProactiveMessenger:
             # never be lost to a dice roll. Quiet hours and the daily cap above
             # still apply, so it lands on the first eligible morning tick.
             if _todays_personal_dates():
-                logger.info("[Proactive] Personal date today — bypassing the roll.")
-                await self._generate_and_send(chat_id, now, sentiment_ctx)
+                logger.info("[Proactive:%s] Personal date today — bypassing the roll.", channel)
+                await self._generate_and_send(chat_id, now, sentiment_ctx, channel=channel)
                 return
 
             # Boost probability if user seems down
             if sentiment_ctx.get("sentiment") == "negative":
                 threshold *= _NEGATIVE_SENTIMENT_BOOST
                 logger.debug(
-                    "[Proactive] Negative sentiment detected — boosting threshold to %.4f",
-                    threshold,
+                    "[Proactive:%s] Negative sentiment detected — boosting threshold to %.4f",
+                    channel, threshold,
                 )
 
             # Boost probability if long silence
@@ -566,8 +613,8 @@ class ProactiveMessenger:
             if hours_since > _LONG_SILENCE_HOURS:
                 threshold *= 1.5
                 logger.debug(
-                    "[Proactive] Long silence (%.1f h) — boosting threshold to %.4f",
-                    hours_since, threshold,
+                    "[Proactive:%s] Long silence (%.1f h) — boosting threshold to %.4f",
+                    channel, hours_since, threshold,
                 )
 
             roll = random.random()
@@ -575,27 +622,33 @@ class ProactiveMessenger:
                 return
 
             logger.info(
-                "[Proactive] Tick hit! (roll=%.4f <= %.4f) — sending message #%d today.",
-                roll, threshold, self._today_count + 1,
+                "[Proactive:%s] Tick hit! (roll=%.4f <= %.4f) — sending message #%d today.",
+                channel, roll, threshold, self._channel_count(channel) + 1,
             )
-            await self._generate_and_send(chat_id, now, sentiment_ctx)
+            await self._generate_and_send(chat_id, now, sentiment_ctx, channel=channel)
         finally:
-            self._running_tick = False
+            self._running_channels.discard(channel)
+            if channel == "telegram":
+                self._running_tick = False
 
     # ── Message generation & delivery ────────────────────────────────────────
 
     async def _generate_and_send(
         self,
-        chat_id: int,
+        chat_id: int | str,
         now: datetime,
         sentiment_ctx: dict[str, Any] | None = None,
+        *,
+        channel: str = "telegram",
     ) -> None:
-        session_id = self._chat_session_id(chat_id)
+        if not self._can_deliver(channel):
+            return
+        session_id = self._chat_session_id(chat_id, channel=channel)
         agent = self._sm.get_or_create(session_id)
         # Built after the agent exists so it can read the affect graph for a
         # specific follow-up.
         prompt = _build_prompt(now, sentiment_ctx, agent=agent)
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         # ── Soul Mate: update proactive count for milestones ────────────────
         try:
@@ -615,7 +668,7 @@ class ProactiveMessenger:
                     timeout=300.0,
                 )
         except Exception as exc:
-            logger.exception("[Proactive] Generation failed: %s", exc)
+            logger.exception("[Proactive:%s] Generation failed: %s", channel, exc)
             return
 
         text = (response or "").strip()
@@ -623,27 +676,34 @@ class ProactiveMessenger:
             return
 
         try:
-            await self._telegram_bot.send_message(chat_id, text)
-            self._today_count += 1
+            sent = await self._deliver_text(channel, chat_id, text)
+            if not sent:
+                logger.warning("[Proactive:%s] Delivery skipped or rejected for %s", channel, chat_id)
+                return
+            count = self._increment_count(channel)
             _pstate.record_sent(session_id)
             logger.info(
-                "[Proactive] Delivered message #%d to chat %s.",
-                self._today_count, chat_id,
+                "[Proactive:%s] Delivered message #%d to %s.",
+                channel, count, chat_id,
             )
         except Exception as exc:
-            logger.error("[Proactive] Telegram delivery failed: %s", exc)
+            logger.error("[Proactive:%s] Delivery failed: %s", channel, exc)
             return
 
         # Optionally attach a selfie — gated by config probability and Seedream key.
-        await self._maybe_send_selfie(chat_id)
+        await self._maybe_send_selfie(chat_id, channel=channel)
 
-    async def _maybe_send_wish(self, chat_id: int, now: datetime) -> bool:
+    async def _maybe_send_wish(
+        self, chat_id: int | str, now: datetime, *, channel: str = "telegram",
+    ) -> bool:
         """If a pending wish scores high enough, surface it and return True.
 
         Wish-driven nudges preempt the random proactive roll, consume one of
         the maxDaily slots, and reset the wish's last_surfaced_at so it
         doesn't fire again within the cool-down window.
         """
+        if not self._can_deliver(channel):
+            return False
         try:
             from .wishlist import WishlistManager
         except ImportError:
@@ -654,12 +714,12 @@ class ProactiveMessenger:
         if not due:
             return False
         wish, score = due[0]
-        logger.info("[Proactive] Wish '%s' due (score=%.3f)", wish.text[:40], score)
+        logger.info("[Proactive:%s] Wish '%s' due (score=%.3f)", channel, wish.text[:40], score)
 
         prompt = _build_wish_prompt(wish.text, now)
-        session_id = self._chat_session_id(chat_id)
+        session_id = self._chat_session_id(chat_id, channel=channel)
         agent = self._sm.get_or_create(session_id)
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         try:
             async with self._sm.acquire(session_id):
                 response = await asyncio.wait_for(
@@ -667,7 +727,7 @@ class ProactiveMessenger:
                     timeout=300.0,
                 )
         except Exception as exc:
-            logger.exception("[Proactive] Wish generation failed: %s", exc)
+            logger.exception("[Proactive:%s] Wish generation failed: %s", channel, exc)
             return False
 
         text = (response or "").strip()
@@ -675,21 +735,25 @@ class ProactiveMessenger:
             return False
 
         try:
-            await self._telegram_bot.send_message(chat_id, text)
-            self._today_count += 1
+            sent = await self._deliver_text(channel, chat_id, text)
+            if not sent:
+                return False
+            count = self._increment_count(channel)
             _pstate.record_sent(session_id)
             wl.mark_surfaced(wish.id)
             logger.info(
-                "[Proactive] Surfaced wish #%d to chat %s (id=%s)",
-                self._today_count, chat_id, wish.id,
+                "[Proactive:%s] Surfaced wish #%d to %s (id=%s)",
+                channel, count, chat_id, wish.id,
             )
             return True
         except Exception as exc:
-            logger.error("[Proactive] Wish delivery failed: %s", exc)
+            logger.error("[Proactive:%s] Wish delivery failed: %s", channel, exc)
             return False
 
-    async def _maybe_send_selfie(self, chat_id: int) -> None:
+    async def _maybe_send_selfie(self, chat_id: int | str, *, channel: str = "telegram") -> None:
         """Roll the dice on attaching a selfie after a proactive message."""
+        if not self._can_deliver(channel):
+            return
         try:
             from ..core.image_gen import take_selfie
             from ..core.image_gen.selfie import is_enabled
@@ -701,33 +765,44 @@ class ProactiveMessenger:
         if probability <= 0 or random.random() > probability:
             return
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         try:
             result = await loop.run_in_executor(None, take_selfie)
-            await self._telegram_bot.send_photo(
-                chat_id, result.path, caption=result.caption(),
-            )
-            logger.info("[Proactive] attached selfie %s", result.path)
+            if channel == "line":
+                if self._line_bot is not None:
+                    await self._line_bot.send_photo(str(chat_id), result.path, caption=result.caption())
+            elif self._telegram_bot is not None:
+                await self._telegram_bot.send_photo(
+                    chat_id, result.path, caption=result.caption(),
+                )
+            logger.info("[Proactive:%s] attached selfie %s", channel, result.path)
         except Exception as exc:
-            logger.warning("[Proactive] selfie attach failed: %s", exc)
+            logger.warning("[Proactive:%s] selfie attach failed: %s", channel, exc)
 
     # ── Registration ─────────────────────────────────────────────────────────
 
-    def register(self, scheduler: AsyncIOScheduler, chat_id: int) -> None:
-        """Register the every-5-minute tick job."""
+    def register(
+        self,
+        scheduler: AsyncIOScheduler,
+        chat_id: int | str,
+        *,
+        channel: str = "telegram",
+    ) -> None:
+        """Register the every-5-minute tick job for *channel*."""
+        job_id = "proactive_tick_line" if channel == "line" else "proactive_tick"
         scheduler.add_job(
             self._tick,
             trigger=CronTrigger(minute="*/5"),
-            id="proactive_tick",
-            kwargs={"chat_id": chat_id},
+            id=job_id,
+            kwargs={"chat_id": chat_id, "channel": channel},
             replace_existing=True,
         )
         lo, hi = self._prob_range()
         q_start, q_end = self._quiet_range()
         logger.info(
-            "[Proactive] Registered (every 5 min, prob=%.4f–%.4f, "
+            "[Proactive:%s] Registered (every 5 min, prob=%.4f–%.4f, "
             "quiet=%02d:00–%02d:00, max=%d/day).",
-            lo, hi, q_start, q_end, self._max_daily(),
+            channel, lo, hi, q_start, q_end, self._max_daily(),
         )
 
 
@@ -745,5 +820,33 @@ def get_proactive_chat_id() -> int | None:
     allowed = config.get_int_list("channels", "telegram", "allowedUsers")
     if allowed:
         return allowed[0]
+
+    return None
+
+
+def get_proactive_line_user_id() -> str | None:
+    """Determine which LINE user_id to send proactive messages to.
+
+    Priority:
+      1. proactive.lineUserId (or PROACTIVE_LINE_USER_ID)
+      2. channels.line.userId (auto-captured on first inbound LINE message)
+      3. First entry in channels.line.allowedUsers
+    """
+    explicit = config.get_str("proactive", "lineUserId", env="PROACTIVE_LINE_USER_ID", default="").strip()
+    if explicit:
+        return explicit
+
+    learned = config.get_str("channels", "line", "userId", default="").strip()
+    if learned:
+        return learned
+
+    allowed_fn = getattr(config, "line_allowed_users", None)
+    allowed = allowed_fn() if callable(allowed_fn) else config.get_list(
+        "channels", "line", "allowedUsers", env="LINE_ALLOWED_USERS",
+    )
+    if allowed:
+        first = str(allowed[0]).strip()
+        if first:
+            return first
 
     return None

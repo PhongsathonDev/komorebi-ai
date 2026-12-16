@@ -26,6 +26,7 @@ from ..core.image_gen import take_selfie
 from ..core.image_gen.selfie import is_enabled
 
 if TYPE_CHECKING:
+    from ..channels.line_bot import LineBot
     from ..channels.telegram_bot import TelegramBot
 
 logger = logging.getLogger(__name__)
@@ -41,8 +42,10 @@ class SelfieScheduler:
         self,
         telegram_bot: "TelegramBot | None" = None,
         scheduler: AsyncIOScheduler | None = None,
+        line_bot: "LineBot | None" = None,
     ) -> None:
         self._tg = telegram_bot
+        self._line = line_bot
         self._scheduler = scheduler or AsyncIOScheduler(timezone="UTC")
         self._owned_scheduler = scheduler is None
         self._sent_today = 0
@@ -80,6 +83,9 @@ class SelfieScheduler:
     def set_telegram_bot(self, tg: "TelegramBot | None") -> None:
         self._tg = tg
 
+    def set_line_bot(self, line_bot: "LineBot | None") -> None:
+        self._line = line_bot
+
     def start(self) -> None:
         if self._owned_scheduler and not self._scheduler.running:
             self._scheduler.start()
@@ -104,16 +110,25 @@ class SelfieScheduler:
             logger.info("[SelfieScheduler] daily cap reached, skipping")
             return
 
-        chat_id = config.get_int("selfie", "chatId")
-        if not chat_id:
-            chat_id = config.get_int("proactive", "chatId")
-        if not chat_id:
-            logger.warning("[SelfieScheduler] no chatId configured, skipping")
+        tg_chat_id = 0
+        if self._tg is not None:
+            tg_chat_id = config.get_int("selfie", "chatId") or config.get_int("proactive", "chatId")
+
+        line_user_id: str | None = None
+        if self._line is not None and self._line.quota.can_push(1):
+            from .proactive import get_proactive_line_user_id
+            line_user_id = (
+                config.get_str("selfie", "lineUserId", default="").strip()
+                or get_proactive_line_user_id()
+            )
+
+        if not tg_chat_id and not line_user_id:
+            logger.warning("[SelfieScheduler] no deliverable Telegram or LINE target, skipping")
             return
 
         model = config.get_str("selfie", "model", default="") or None
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         try:
             result = await loop.run_in_executor(
                 None,
@@ -123,16 +138,29 @@ class SelfieScheduler:
             logger.exception("[SelfieScheduler] generation failed: %s", exc)
             return
 
-        if not self._tg:
-            logger.info("[SelfieScheduler] generated %s but no Telegram bot wired", result.path)
-            return
+        sent_any = False
+        if self._tg is not None and tg_chat_id:
+            try:
+                await self._tg.send_photo(tg_chat_id, result.path, caption=result.caption())
+                sent_any = True
+                logger.info(
+                    "[SelfieScheduler] sent selfie #%d to Telegram chat %d (%s)",
+                    self._sent_today + 1, tg_chat_id, result.path,
+                )
+            except Exception as exc:
+                logger.error("[SelfieScheduler] Telegram send failed: %s", exc)
 
-        try:
-            await self._tg.send_photo(chat_id, result.path, caption=result.caption())
+        if self._line is not None and line_user_id:
+            try:
+                ok = await self._line.send_photo(line_user_id, result.path, caption=result.caption())
+                if ok:
+                    sent_any = True
+                    logger.info(
+                        "[SelfieScheduler] sent selfie #%d to LINE user %s (%s)",
+                        self._sent_today + 1, line_user_id, result.path,
+                    )
+            except Exception as exc:
+                logger.error("[SelfieScheduler] LINE send failed: %s", exc)
+
+        if sent_any:
             self._sent_today += 1
-            logger.info(
-                "[SelfieScheduler] sent selfie #%d to chat %d (%s)",
-                self._sent_today, chat_id, result.path,
-            )
-        except Exception as exc:
-            logger.error("[SelfieScheduler] Telegram send failed: %s", exc)

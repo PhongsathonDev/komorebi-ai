@@ -18,7 +18,11 @@ from .core.session_store import SessionStore
 from .scheduler.cron import CronScheduler
 from .scheduler.heartbeat import create_heartbeat
 from .scheduler.planner import generate_daily_plan, plan_is_stale, register_daily_planner
-from .scheduler.proactive import ProactiveMessenger, get_proactive_chat_id
+from .scheduler.proactive import (
+    ProactiveMessenger,
+    get_proactive_chat_id,
+    get_proactive_line_user_id,
+)
 from .session_manager import SessionManager
 
 logger = logging.getLogger(__name__)
@@ -60,40 +64,38 @@ def _detect_local_timezone() -> str:
 
 
 # Module-level handles so the dashboard can reach the global APScheduler when
-# hot-adding a freshly-onboarded user without restarting the daemon.
+# hot-adding a freshly-onboarded user or new channel without restarting the daemon.
 _global_scheduler = None
+_cron_scheduler: CronScheduler | None = None
+_session_manager: SessionManager | None = None
+_proactive_messenger: ProactiveMessenger | None = None
+_selfie_scheduler = None
 _active_provider = None
+_heartbeat_started = False
 
 
 def get_global_scheduler():
     return _global_scheduler
 
 
+def _ensure_runtime(provider: LLMProvider):
+    """Lazily initialize the shared session manager, scheduler, RAG, planner,
+    proactive messenger, and selfie scheduler once per daemon lifetime."""
+    global _global_scheduler, _cron_scheduler, _session_manager
+    global _proactive_messenger, _selfie_scheduler, _active_provider
 
-
-async def start_telegram(
-    provider: LLMProvider,
-    fastapi_app=None,
-) -> list:
-    """Start the Telegram bot as a background task.
-
-    Also brings up everything that makes her act on her own: the cron
-    scheduler, proactive messages, the daily planner and scheduled selfies.
-
-    Kill switch: ``HERANDHIM_BOTS_DISABLED=1`` skips Telegram entirely, for when
-    you want the dashboard without the bot.
-    """
-    if os.environ.get("HERANDHIM_BOTS_DISABLED", "").strip() in ("1", "true", "yes"):
-        logger.info("[HerAndHim] HERANDHIM_BOTS_DISABLED — skipping Telegram bot startup")
-        return []
-
-    global _active_provider
     _active_provider = provider
+    if (
+        _session_manager is not None
+        and _cron_scheduler is not None
+        and _proactive_messenger is not None
+        and _selfie_scheduler is not None
+    ):
+        return _session_manager, _cron_scheduler, _proactive_messenger, _selfie_scheduler
 
     store = SessionStore()
     session_manager = SessionManager(agent_factory=lambda sid: None, store=store)
 
-    # Detect local timezone for cron scheduling
     _tz = _detect_local_timezone()
     logger.info("[HerAndHim] Using timezone: %s", _tz)
 
@@ -102,7 +104,6 @@ async def start_telegram(
         timezone=_tz,
     )
 
-    # Create a shared KnowledgeRAG singleton for all agents
     _shared_rag = None
     _knowledge_path = os.path.join(str(config.HERANDHIM_HOME), "context", "knowledge")
     if os.path.exists(_knowledge_path):
@@ -129,78 +130,42 @@ async def start_telegram(
 
     session_manager.set_factory(agent_factory)
 
-    active_bots: list = []
-
-    # ── 1. Start Telegram bot (best-effort) ──────────────────────────────────
-    try:
-        from .channels.telegram_bot import create_bot_from_env
-        bot = create_bot_from_env(session_manager)
-        scheduler.set_telegram_bot(bot)
-        await bot.start_async()
-        active_bots.append(bot)
-        logger.info("[HerAndHim] Telegram bot started.")
-    except Exception as exc:
-        logger.warning("[HerAndHim] Telegram bot failed to start: %s", exc)
-
-    # ── 2. Register Daily Planner (always, regardless of Telegram status) ────
     register_daily_planner(scheduler._scheduler, provider)
 
-    # ── 2b. Register overnight memory consolidation (opt-in) ─────────────────
     try:
         from .scheduler.overnight import register_overnight_consolidation
         register_overnight_consolidation(scheduler._scheduler, provider, session_manager)
     except Exception as exc:
         logger.warning("[HerAndHim] Overnight consolidation setup failed: %s", exc)
 
-    # ── 3. Generate today's plan immediately if stale ───────────────────────
     if plan_is_stale():
         logger.info("[HerAndHim] Plan is stale or missing — generating now.")
         asyncio.create_task(generate_daily_plan(provider))
 
-    # ── 4. Start the scheduler ──────────────────────────────────────────────
     scheduler.start()
 
-    # ── 5. Register Proactive Messaging (only if Telegram available) ────────
-    try:
-        from . import config as _cfg
-        proactive_enabled = _cfg.get_bool("proactive", "enabled", default=True)
-        proactive_chat_id = get_proactive_chat_id()
-        if proactive_enabled and proactive_chat_id and active_bots:
-            proactive = ProactiveMessenger(
-                session_manager=session_manager,
-                telegram_bot=active_bots[0],
-            )
-            proactive.register(scheduler._scheduler, proactive_chat_id)
-        elif proactive_enabled and not proactive_chat_id:
-            logger.warning("[HerAndHim] Proactive messaging enabled but no chat_id found. Set proactive.chatId or channels.telegram.allowedUsers.")
-    except Exception as exc:
-        logger.warning("[HerAndHim] Proactive messaging setup failed: %s", exc)
+    proactive = ProactiveMessenger(session_manager=session_manager)
 
-    # ── 6. Register scheduled selfies (only if Seedream + Telegram available) ─
-    if active_bots:
-        try:
-            from .scheduler.selfie_task import SelfieScheduler
-            selfie_sched = SelfieScheduler(
-                telegram_bot=active_bots[0],
-                scheduler=scheduler._scheduler,
-            )
-            registered = selfie_sched.register()
-            if registered:
-                logger.info("[HerAndHim] Selfie scheduler registered (%d slot(s))", registered)
-        except Exception as exc:
-            logger.warning("[HerAndHim] Selfie scheduler setup failed: %s", exc)
+    from .scheduler.selfie_task import SelfieScheduler
+    selfie_sched = SelfieScheduler(scheduler=scheduler._scheduler)
+    registered = selfie_sched.register()
+    if registered:
+        logger.info("[HerAndHim] Selfie scheduler registered (%d slot(s))", registered)
 
-    # ── 7. Start heartbeat monitor ───────────────────────────────────────────
-    if active_bots:
-        try:
-            hb = create_heartbeat(provider, telegram_bot=active_bots[0])
-            await hb.start()
-        except Exception as exc:
-            logger.warning("[HerAndHim] Heartbeat monitor failed to start: %s", exc)
-    else:
-        logger.info("[HerAndHim] No Telegram bot active — heartbeat skipped.")
+    _session_manager = session_manager
+    _cron_scheduler = scheduler
+    _global_scheduler = scheduler._scheduler
+    _proactive_messenger = proactive
+    _selfie_scheduler = selfie_sched
+    return session_manager, scheduler, proactive, selfie_sched
 
-    return active_bots
+
+async def start_telegram(
+    provider: LLMProvider,
+    fastapi_app=None,
+) -> list:
+    """Start the Telegram bot and supporting schedulers (backward-compatible wrapper)."""
+    return await start_channels(provider, ["telegram"], fastapi_app=fastapi_app)
 
 
 async def start_channels(
@@ -208,12 +173,90 @@ async def start_channels(
     channels: list[str],
     fastapi_app=None,
 ) -> list:
-    """Start the requested messaging channels.
+    """Start the requested messaging channels (Telegram and/or LINE) against the
+    shared runtime (scheduler, proactive messenger, daily selfies, heartbeat)."""
+    global _heartbeat_started
 
-    Called from the web dashboard when channels need to be (re)started.
-    Currently only Telegram is supported.
-    """
-    bots: list = []
+    if os.environ.get("HERANDHIM_BOTS_DISABLED", "").strip() in ("1", "true", "yes"):
+        logger.info("[HerAndHim] HERANDHIM_BOTS_DISABLED — skipping channel startup")
+        return []
+
+    if provider is None:
+        logger.warning("[HerAndHim] Provider not ready — skipping channel startup")
+        return []
+
+    session_manager, scheduler, proactive, selfie_sched = _ensure_runtime(provider)
+    started_bots: list = []
+    proactive_enabled = config.get_bool("proactive", "enabled", default=True)
+
     if "telegram" in channels:
-        bots = await start_telegram(provider, fastapi_app=fastapi_app)
-    return bots
+        tg_bot = None
+        try:
+            from .channels.telegram_bot import create_bot_from_env
+            tg_bot = create_bot_from_env(session_manager)
+            scheduler.set_telegram_bot(tg_bot)
+            proactive.set_telegram_bot(tg_bot)
+            selfie_sched.set_telegram_bot(tg_bot)
+            await tg_bot.start_async()
+            started_bots.append(tg_bot)
+            logger.info("[HerAndHim] Telegram bot started.")
+        except Exception as exc:
+            logger.warning("[HerAndHim] Telegram bot failed to start: %s", exc)
+
+        if tg_bot is not None:
+            try:
+                proactive_chat_id = get_proactive_chat_id()
+                if proactive_enabled and proactive_chat_id:
+                    proactive.register(scheduler._scheduler, proactive_chat_id, channel="telegram")
+                elif proactive_enabled:
+                    def _on_tg_chat_learned(cid: int) -> None:
+                        proactive.register(scheduler._scheduler, cid, channel="telegram")
+                    tg_bot._on_chat_id_learned = _on_tg_chat_learned
+                    logger.warning(
+                        "[HerAndHim] Proactive messaging enabled for Telegram but no chat_id yet; "
+                        "will auto-register on first inbound message."
+                    )
+            except Exception as exc:
+                logger.warning("[HerAndHim] Telegram proactive messaging setup failed: %s", exc)
+
+            if not _heartbeat_started:
+                try:
+                    hb = create_heartbeat(provider, telegram_bot=tg_bot)
+                    await hb.start()
+                    _heartbeat_started = True
+                except Exception as exc:
+                    logger.warning("[HerAndHim] Heartbeat monitor failed to start: %s", exc)
+
+    if "line" in channels:
+        line_bot = None
+        try:
+            from .channels.line_bot import create_line_bot
+            line_bot = create_line_bot(session_manager)
+            scheduler.set_line_bot(line_bot)
+            proactive.set_line_bot(line_bot)
+            selfie_sched.set_line_bot(line_bot)
+            await line_bot.start_async()
+            if fastapi_app is not None:
+                fastapi_app.state.line_bot = line_bot
+            started_bots.append(line_bot)
+            logger.info("[HerAndHim] LINE channel started.")
+        except Exception as exc:
+            logger.warning("[HerAndHim] LINE channel failed to start: %s", exc)
+
+        if line_bot is not None:
+            try:
+                line_uid = get_proactive_line_user_id()
+                if proactive_enabled and line_uid:
+                    proactive.register(scheduler._scheduler, line_uid, channel="line")
+                elif proactive_enabled:
+                    def _on_line_uid_learned(uid: str) -> None:
+                        proactive.register(scheduler._scheduler, uid, channel="line")
+                    line_bot._on_user_id_learned = _on_line_uid_learned
+                    logger.info(
+                        "[HerAndHim] Proactive messaging enabled for LINE; waiting for first inbound "
+                        "message to capture userId."
+                    )
+            except Exception as exc:
+                logger.warning("[HerAndHim] LINE proactive messaging setup failed: %s", exc)
+
+    return started_bots
