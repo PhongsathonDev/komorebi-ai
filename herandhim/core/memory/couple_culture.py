@@ -22,6 +22,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from .. import timectx
 from ..jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -87,7 +88,7 @@ def _parse_iso(ts: str) -> datetime | None:
 
 
 def _to_naive_now(now: datetime | None = None) -> datetime:
-    dt = now or datetime.now()
+    dt = now or timectx.now_in_bot_tz()
     if dt.tzinfo is not None:
         return dt.replace(tzinfo=None)
     return dt

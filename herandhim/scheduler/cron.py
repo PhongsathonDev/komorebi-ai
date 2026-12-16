@@ -42,7 +42,7 @@ import json
 import logging
 import os
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import yaml
@@ -117,9 +117,18 @@ class CronScheduler:
     ) -> bool:
         """Schedule a one-shot APScheduler DateTrigger job."""
         try:
+            dt = run_at
+            if dt.tzinfo is None:
+                try:
+                    from zoneinfo import ZoneInfo
+
+                    from ..core import timectx
+                    dt = dt.replace(tzinfo=ZoneInfo(timectx.bot_timezone()))
+                except Exception:
+                    pass
             self._scheduler.add_job(
                 callback,
-                trigger=DateTrigger(run_date=run_at),
+                trigger=DateTrigger(run_date=dt),
                 id=job_id,
                 kwargs=kwargs or {},
                 replace_existing=True,
@@ -148,9 +157,10 @@ class CronScheduler:
         else:
             return False
         safe_id = session_id.replace(":", "_")
+        # Add +1s safety margin so sub-second timer jitter never fires before check_in_at
         return self.schedule_one_shot(
             f"co_exp_{safe_id}",
-            run_at,
+            run_at + timedelta(seconds=1),
             pm._tick,
             kwargs={"chat_id": chat_id, "channel": channel},
         )
@@ -174,11 +184,16 @@ class CronScheduler:
         deliver_to: str | None,
         chat_id: int | None,
     ) -> None:
+        if deliver_to == "line" and chat_id and self._line_bot is not None:
+            if not self._line_bot.quota.can_push(1):
+                logger.info("[CronScheduler] LINE monthly push quota reached — skipping job '%s'.", job_id)
+                return
+
         session_id = f"cron:{job_id}"
         logger.info("[CronScheduler] Running job '%s' (session='%s')", job_id, session_id)
 
         agent = self._sm.get_or_create(session_id)
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         try:
             async with self._sm.acquire(session_id):
                 response = await asyncio.wait_for(
@@ -292,10 +307,8 @@ class CronScheduler:
 
     def _save_dynamic_jobs(self, jobs: dict[str, dict]) -> None:
         """Save dynamic jobs to disk. Caller must hold _dynamic_jobs_lock."""
-        djf = _dynamic_jobs_file()
-        os.makedirs(os.path.dirname(djf), exist_ok=True)
-        with open(djf, "w", encoding="utf-8") as f:
-            json.dump(jobs, f, indent=2, ensure_ascii=False)
+        from ..core.jsonl_utils import atomic_write_json
+        atomic_write_json(_dynamic_jobs_file(), jobs, trailing_newline=False)
 
     def _register_dynamic_jobs(self) -> int:
         """Register all persisted dynamic jobs with the scheduler."""

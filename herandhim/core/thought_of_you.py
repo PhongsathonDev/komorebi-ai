@@ -17,15 +17,15 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
-import tempfile
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
 from .. import config
+from . import timectx
+from .jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ _SYSTEM_KEYS = frozenset({
 
 
 def _to_naive_now(now: datetime | None = None) -> datetime:
-    dt = now or datetime.now()
+    dt = now or timectx.now_in_bot_tz()
     if dt.tzinfo is not None:
         return dt.replace(tzinfo=None)
     return dt
@@ -185,20 +185,7 @@ class ThoughtOfYouStore:
         return {"surfaced": {}}
 
     def _save_unlocked(self, data: dict[str, Any]) -> None:
-        p = self.path
-        p.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, indent=2, ensure_ascii=False)
-                fh.write("\n")
-            os.replace(tmp_name, p)
-        finally:
-            if os.path.exists(tmp_name):
-                try:
-                    os.remove(tmp_name)
-                except OSError:
-                    pass
+        atomic_write_json(self.path, data)
 
     def is_on_cooldown(
         self,

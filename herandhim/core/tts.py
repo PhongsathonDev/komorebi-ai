@@ -49,7 +49,6 @@ import os
 import random
 import re
 import subprocess
-import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -219,7 +218,6 @@ def _resolve_piper_voice(voice: str) -> str:
     ``zh_CN-huayan-medium`` (looked up under ``<home>/tts/voices/``,
     downloaded on first use).
     """
-    import os
     if os.path.isfile(voice):
         return voice
     dest = _voices_dir()
@@ -572,20 +570,8 @@ class VoiceSurpriseLedger:
         return {"sessions": {}}
 
     def _save_unlocked(self, data: dict[str, Any]) -> None:
-        p = self.path
-        p.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, indent=2, ensure_ascii=False)
-                fh.write("\n")
-            os.replace(tmp_name, p)
-        finally:
-            if os.path.exists(tmp_name):
-                try:
-                    os.remove(tmp_name)
-                except OSError:
-                    pass
+        from .jsonl_utils import atomic_write_json
+        atomic_write_json(self.path, data)
 
     def can_send(
         self,

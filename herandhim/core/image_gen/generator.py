@@ -613,7 +613,7 @@ class SeedreamGenerator:
             return None
         if not os.path.isfile(path):
             raise SeedreamError(f"ComfyUI identity workflow not found: {path}")
-        with open(path) as f:
+        with open(path, "r", encoding="utf-8") as f:
             graph = _json.load(f)
 
         # Skip-if-missing: check every class_type against the server's node
@@ -662,7 +662,7 @@ class SeedreamGenerator:
             if custom:
                 if not os.path.isfile(custom):
                     raise SeedreamError(f"ComfyUI workflow not found: {custom}")
-                with open(custom) as f:
+                with open(custom, "r", encoding="utf-8") as f:
                     graph = _json.load(f)
                 prebuilt = True
             else:

@@ -81,7 +81,7 @@ class StorageManager:
 
     def __init__(self, path: str | None = None) -> None:
         self.path = path or _db_path()
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         self._tlocal = threading.local()
         self._init_schema()
 
@@ -407,10 +407,7 @@ class StorageManager:
         }
 
     def prune(self, dry_run: bool = False) -> dict[str, Any]:
-        """Delete rows past retention; optionally VACUUM afterwards.
-
-        Returns a dict like ``{events_deleted, turns_deleted, vacuumed}``.
-        """
+        """Delete rows (and unpinned expired album photos) past retention; optionally VACUUM."""
         events_cutoff = (
             datetime.now() - timedelta(days=self._events_retention_days())
         ).isoformat(timespec="seconds")
@@ -426,11 +423,25 @@ class StorageManager:
             "SELECT COUNT(*) FROM turns WHERE ts < ?", (turns_cutoff,)
         ).fetchone()[0]
 
+        photos_deleted = 0
+        photos_pinned_kept = 0
+        if os.path.abspath(self.path) == os.path.abspath(_db_path()):
+            try:
+                from .image_gen.photo_album import PhotoAlbum
+                photo_days = int(config.get("storage", "photosRetentionDays", default=30) or 30)
+                album = PhotoAlbum(retention_days=max(1, photo_days))
+                photos_pinned_kept = len(album.list_pinned())
+                photos_deleted = album.cleanup(dry_run=dry_run)
+            except Exception as exc:
+                logger.warning("[Storage] PhotoAlbum prune skipped: %s", exc)
+
         if dry_run:
             return {
                 "dry_run": True,
                 "events_deleted": events_to_del,
                 "turns_deleted": turns_to_del,
+                "photos_deleted": photos_deleted,
+                "photos_pinned_kept": photos_pinned_kept,
                 "vacuumed": False,
             }
 
@@ -448,12 +459,14 @@ class StorageManager:
                 logger.warning("[Storage] VACUUM failed: %s", exc)
 
         logger.info(
-            "[Storage] prune complete: events=-%d, turns=-%d, vacuumed=%s",
-            events_to_del, turns_to_del, vacuumed,
+            "[Storage] prune complete: events=-%d, turns=-%d, photos=-%d (pinned_kept=%d), vacuumed=%s",
+            events_to_del, turns_to_del, photos_deleted, photos_pinned_kept, vacuumed,
         )
         return {
             "dry_run": False,
             "events_deleted": events_to_del,
             "turns_deleted": turns_to_del,
+            "photos_deleted": photos_deleted,
+            "photos_pinned_kept": photos_pinned_kept,
             "vacuumed": vacuumed,
         }

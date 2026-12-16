@@ -460,7 +460,10 @@ def _cmd_storage(args) -> None:
         res = sm.prune(dry_run=bool(getattr(args, "dry_run", False)))
         print()
         tag = "[DRY-RUN] would delete" if res["dry_run"] else "Deleted"
-        print(f"  {tag}: events={res['events_deleted']:,}  turns={res['turns_deleted']:,}")
+        print(
+            f"  {tag}: events={res['events_deleted']:,}  turns={res['turns_deleted']:,}"
+            f"  photos={res.get('photos_deleted', 0):,}"
+        )
         if res["vacuumed"]:
             print("  VACUUM completed.")
         print()

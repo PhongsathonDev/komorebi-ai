@@ -1935,6 +1935,14 @@ Don't repeat this if `bot_name` already exists in memory.
                 )
                 self._last_life_status = _life_status
                 self._last_busy_mode_active = _busy_active
+                if not getattr(self, "_in_proactive_turn", False) and (
+                    crisis_active
+                    or _first_meet_active
+                    or _user_high_distress
+                    or _conflict_status != "none"
+                    or not _busy_active
+                ):
+                    _life_sim.clear_pending_callbacks(self.session_id)
                 _life_dir = _life_sim.build_life_status_directive(
                     _life_status,
                     busy_mode_active=_busy_active,
@@ -2499,9 +2507,10 @@ Don't repeat this if `bot_name` already exists in memory.
                 try:
                     from datetime import timedelta
 
+                    from . import timectx as _tctx
                     from .personal_dates import PersonalDates
                     hours = float(mf.get("check_in_hours") or 12.0)
-                    check_dt = datetime.now() + timedelta(hours=max(1.0, min(168.0, hours)))
+                    check_dt = _tctx.now_in_bot_tz().replace(tzinfo=None) + timedelta(hours=max(1.0, min(168.0, hours)))
                     check_iso = check_dt.isoformat(timespec="seconds")
                     mf_kind = str(mf.get("kind") or "event").strip().lower()
                     mf_label = str(mf["label"]).strip()
@@ -2873,6 +2882,13 @@ Don't repeat this if `bot_name` already exists in memory.
         # return a hardcoded, localized crisis message and never call the LLM.
         _guard = self._safety_guard(user_input)
         if _guard is not None:
+            self._last_busy_mode_active = False
+            self._last_life_status = {}
+            try:
+                from . import life_sim as _life_sim
+                _life_sim.clear_pending_callbacks(self.session_id)
+            except Exception:
+                pass
             self.messages.append({"role": "assistant", "content": _guard})
             _log_detail({"event": "safety_intervention", "risk": "crisis"})
             return _guard
@@ -3059,6 +3075,13 @@ Don't repeat this if `bot_name` already exists in memory.
         # Crisis guardrail — hardcoded intervention, streamed as one chunk.
         _guard = self._safety_guard(user_input)
         if _guard is not None:
+            self._last_busy_mode_active = False
+            self._last_life_status = {}
+            try:
+                from . import life_sim as _life_sim
+                _life_sim.clear_pending_callbacks(self.session_id)
+            except Exception:
+                pass
             self.messages.append({"role": "assistant", "content": _guard})
             _log_detail({"event": "safety_intervention", "risk": "crisis"})
             if callable(on_token):

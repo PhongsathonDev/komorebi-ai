@@ -15,8 +15,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import tempfile
 import threading
 import uuid
 from dataclasses import asdict, dataclass
@@ -26,12 +24,13 @@ from typing import Any
 
 from .. import config
 from . import timectx
+from .jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
 _MAX_OPEN_COMPANION_ARCS = 3
 _VALID_ARC_STATUSES = frozenset({"open", "awaiting_advice", "resolved", "closed"})
-_WORLD_LOCK = threading.Lock()
+_WORLD_LOCK = threading.RLock()
 
 
 def _life_dir(base_dir: str | Path | None = None) -> Path:
@@ -41,19 +40,7 @@ def _life_dir(base_dir: str | Path | None = None) -> Path:
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2, ensure_ascii=False)
-            fh.write("\n")
-        os.replace(tmp_name, path)
-    finally:
-        if os.path.exists(tmp_name):
-            try:
-                os.remove(tmp_name)
-            except OSError:
-                pass
+    atomic_write_json(path, payload)
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -177,50 +164,52 @@ class SideCastStore:
             return seeded
 
     def upsert_character(self, name: str, role: str, traits: str) -> dict[str, Any]:
-        data = self.load(auto_seed=False)
-        chars = list(data.get("characters") or [])
-        clean_name = (name or "").strip()[:60]
-        if not clean_name:
+        with _WORLD_LOCK:
+            data = self.load(auto_seed=False)
+            chars = list(data.get("characters") or [])
+            clean_name = (name or "").strip()[:60]
+            if not clean_name:
+                return data
+            entry = {
+                "name": clean_name,
+                "role": (role or "friend").strip()[:40],
+                "traits": (traits or "").strip()[:180],
+            }
+            updated = False
+            for i, c in enumerate(chars):
+                if str(c.get("name", "")).strip().lower() == clean_name.lower():
+                    chars[i] = entry
+                    updated = True
+                    break
+            if not updated:
+                chars.append(entry)
+            data["characters"] = chars[:8]
+            self.save(data)
             return data
-        entry = {
-            "name": clean_name,
-            "role": (role or "friend").strip()[:40],
-            "traits": (traits or "").strip()[:180],
-        }
-        updated = False
-        for i, c in enumerate(chars):
-            if str(c.get("name", "")).strip().lower() == clean_name.lower():
-                chars[i] = entry
-                updated = True
-                break
-        if not updated:
-            chars.append(entry)
-        data["characters"] = chars[:8]
-        self.save(data)
-        return data
 
     def upsert_place(self, name: str, kind: str, note: str) -> dict[str, Any]:
-        data = self.load(auto_seed=False)
-        places = list(data.get("places") or [])
-        clean_name = (name or "").strip()[:80]
-        if not clean_name:
+        with _WORLD_LOCK:
+            data = self.load(auto_seed=False)
+            places = list(data.get("places") or [])
+            clean_name = (name or "").strip()[:80]
+            if not clean_name:
+                return data
+            entry = {
+                "name": clean_name,
+                "kind": (kind or "regular_spot").strip()[:40],
+                "note": (note or "").strip()[:180],
+            }
+            updated = False
+            for i, p in enumerate(places):
+                if str(p.get("name", "")).strip().lower() == clean_name.lower():
+                    places[i] = entry
+                    updated = True
+                    break
+            if not updated:
+                places.append(entry)
+            data["places"] = places[:6]
+            self.save(data)
             return data
-        entry = {
-            "name": clean_name,
-            "kind": (kind or "regular_spot").strip()[:40],
-            "note": (note or "").strip()[:180],
-        }
-        updated = False
-        for i, p in enumerate(places):
-            if str(p.get("name", "")).strip().lower() == clean_name.lower():
-                places[i] = entry
-                updated = True
-                break
-        if not updated:
-            places.append(entry)
-        data["places"] = places[:6]
-        self.save(data)
-        return data
 
     def format_for_planner(self, lang: str = "th") -> str:
         data = self.load(auto_seed=True, lang=lang)
@@ -348,39 +337,40 @@ class MiniArcStore:
         if not clean_title:
             raise ValueError("title must not be empty")
         cur = (now or timectx.now_in_bot_tz()).isoformat(timespec="seconds")
-        data = self._load_raw()
-        arcs = [self._to_arc(a) for a in data["arcs"]]
+        with _WORLD_LOCK:
+            data = self._load_raw()
+            arcs = [self._to_arc(a) for a in data["arcs"]]
 
-        # Deduplicate open arc with same title
-        for a in arcs:
-            if a.owner == owner and a.status in ("open", "awaiting_advice") and a.title.lower() == clean_title.lower():
-                return a
-
-        # Cap max open companion arcs at 3 by closing oldest if needed
-        open_same = [a for a in arcs if a.owner == owner and a.status in ("open", "awaiting_advice")]
-        if len(open_same) >= _MAX_OPEN_COMPANION_ARCS:
-            oldest_id = open_same[0].id
+            # Deduplicate open arc with same title
             for a in arcs:
-                if a.id == oldest_id:
-                    a.status = "closed"
-                    a.updated_at = cur
-                    break
+                if a.owner == owner and a.status in ("open", "awaiting_advice") and a.title.lower() == clean_title.lower():
+                    return a
 
-        arc = MiniArc(
-            id=uuid.uuid4().hex[:8],
-            title=clean_title,
-            owner=owner,
-            status="awaiting_advice" if needs_user_advice else "open",
-            stage_note=(stage_note or "").strip()[:200],
-            day_count=1,
-            needs_user_advice=bool(needs_user_advice),
-            created_at=cur,
-            updated_at=cur,
-        )
-        arcs.append(arc)
-        data["arcs"] = [a.to_dict() for a in arcs[-30:]]
-        self._save_raw(data)
-        return arc
+            # Cap max open companion arcs at 3 by closing oldest if needed
+            open_same = [a for a in arcs if a.owner == owner and a.status in ("open", "awaiting_advice")]
+            if len(open_same) >= _MAX_OPEN_COMPANION_ARCS:
+                oldest_id = open_same[0].id
+                for a in arcs:
+                    if a.id == oldest_id:
+                        a.status = "closed"
+                        a.updated_at = cur
+                        break
+
+            arc = MiniArc(
+                id=uuid.uuid4().hex[:8],
+                title=clean_title,
+                owner=owner,
+                status="awaiting_advice" if needs_user_advice else "open",
+                stage_note=(stage_note or "").strip()[:200],
+                day_count=1,
+                needs_user_advice=bool(needs_user_advice),
+                created_at=cur,
+                updated_at=cur,
+            )
+            arcs.append(arc)
+            data["arcs"] = [a.to_dict() for a in arcs[-30:]]
+            self._save_raw(data)
+            return arc
 
     def advance_arc(
         self,
@@ -392,26 +382,27 @@ class MiniArcStore:
         now: datetime | None = None,
     ) -> MiniArc | None:
         cur = (now or timectx.now_in_bot_tz()).isoformat(timespec="seconds")
-        data = self._load_raw()
-        arcs = [self._to_arc(a) for a in data["arcs"]]
-        target: MiniArc | None = None
-        for a in arcs:
-            if a.id == arc_id:
-                if stage_note is not None:
-                    a.stage_note = stage_note.strip()[:200]
-                if needs_user_advice is not None:
-                    a.needs_user_advice = bool(needs_user_advice)
-                    if a.needs_user_advice and a.status == "open":
-                        a.status = "awaiting_advice"
-                if status in _VALID_ARC_STATUSES:
-                    a.status = status
-                a.updated_at = cur
-                target = a
-                break
-        if target is not None:
-            data["arcs"] = [a.to_dict() for a in arcs]
-            self._save_raw(data)
-        return target
+        with _WORLD_LOCK:
+            data = self._load_raw()
+            arcs = [self._to_arc(a) for a in data["arcs"]]
+            target: MiniArc | None = None
+            for a in arcs:
+                if a.id == arc_id:
+                    if stage_note is not None:
+                        a.stage_note = stage_note.strip()[:200]
+                    if needs_user_advice is not None:
+                        a.needs_user_advice = bool(needs_user_advice)
+                        if a.needs_user_advice and a.status == "open":
+                            a.status = "awaiting_advice"
+                    if status in _VALID_ARC_STATUSES:
+                        a.status = status
+                    a.updated_at = cur
+                    target = a
+                    break
+            if target is not None:
+                data["arcs"] = [a.to_dict() for a in arcs]
+                self._save_raw(data)
+            return target
 
     def record_user_advice(
         self,
@@ -421,21 +412,22 @@ class MiniArcStore:
         now: datetime | None = None,
     ) -> MiniArc | None:
         cur = (now or timectx.now_in_bot_tz()).isoformat(timespec="seconds")
-        data = self._load_raw()
-        arcs = [self._to_arc(a) for a in data["arcs"]]
-        target: MiniArc | None = None
-        for a in arcs:
-            if a.id == arc_id:
-                a.user_advice = (advice_text or "").strip()[:200]
-                a.needs_user_advice = False
-                a.status = "open"
-                a.updated_at = cur
-                target = a
-                break
-        if target is not None:
-            data["arcs"] = [a.to_dict() for a in arcs]
-            self._save_raw(data)
-        return target
+        with _WORLD_LOCK:
+            data = self._load_raw()
+            arcs = [self._to_arc(a) for a in data["arcs"]]
+            target: MiniArc | None = None
+            for a in arcs:
+                if a.id == arc_id:
+                    a.user_advice = (advice_text or "").strip()[:200]
+                    a.needs_user_advice = False
+                    a.status = "open"
+                    a.updated_at = cur
+                    target = a
+                    break
+            if target is not None:
+                data["arcs"] = [a.to_dict() for a in arcs]
+                self._save_raw(data)
+            return target
 
     def resolve_arc(
         self,
@@ -445,42 +437,44 @@ class MiniArcStore:
         now: datetime | None = None,
     ) -> MiniArc | None:
         cur = (now or timectx.now_in_bot_tz()).isoformat(timespec="seconds")
-        data = self._load_raw()
-        arcs = [self._to_arc(a) for a in data["arcs"]]
-        target: MiniArc | None = None
-        for a in arcs:
-            if a.id == arc_id:
-                a.outcome = (outcome or "").strip()[:200]
-                a.needs_user_advice = False
-                a.status = "resolved"
-                a.updated_at = cur
-                target = a
-                break
-        if target is not None:
-            data["arcs"] = [a.to_dict() for a in arcs]
-            self._save_raw(data)
-        return target
+        with _WORLD_LOCK:
+            data = self._load_raw()
+            arcs = [self._to_arc(a) for a in data["arcs"]]
+            target: MiniArc | None = None
+            for a in arcs:
+                if a.id == arc_id:
+                    a.outcome = (outcome or "").strip()[:200]
+                    a.needs_user_advice = False
+                    a.status = "resolved"
+                    a.updated_at = cur
+                    target = a
+                    break
+            if target is not None:
+                data["arcs"] = [a.to_dict() for a in arcs]
+                self._save_raw(data)
+            return target
 
     def increment_daily_progress(self, today_iso: str | None = None) -> list[MiniArc]:
         """Advance ``day_count`` once per calendar day for open companion arcs."""
         today = today_iso or timectx.now_in_bot_tz().date().isoformat()
-        data = self._load_raw()
-        if data.get("last_progress_date") == today:
-            return [self._to_arc(a) for a in data["arcs"] if a.get("status") in ("open", "awaiting_advice")]
+        with _WORLD_LOCK:
+            data = self._load_raw()
+            if data.get("last_progress_date") == today:
+                return [self._to_arc(a) for a in data["arcs"] if a.get("status") in ("open", "awaiting_advice")]
 
-        arcs = [self._to_arc(a) for a in data["arcs"]]
-        for a in arcs:
-            if a.owner == "companion" and a.status in ("open", "awaiting_advice"):
-                a.day_count += 1
-                if a.day_count >= 2 and not a.user_advice and not a.needs_user_advice:
-                    a.needs_user_advice = True
-                    a.status = "awaiting_advice"
-                a.updated_at = timectx.now_in_bot_tz().isoformat(timespec="seconds")
+            arcs = [self._to_arc(a) for a in data["arcs"]]
+            for a in arcs:
+                if a.owner == "companion" and a.status in ("open", "awaiting_advice"):
+                    a.day_count += 1
+                    if a.day_count >= 2 and not a.user_advice and not a.needs_user_advice:
+                        a.needs_user_advice = True
+                        a.status = "awaiting_advice"
+                    a.updated_at = timectx.now_in_bot_tz().isoformat(timespec="seconds")
 
-        data["last_progress_date"] = today
-        data["arcs"] = [a.to_dict() for a in arcs]
-        self._save_raw(data)
-        return [a for a in arcs if a.status in ("open", "awaiting_advice")]
+            data["last_progress_date"] = today
+            data["arcs"] = [a.to_dict() for a in arcs]
+            self._save_raw(data)
+            return [a for a in arcs if a.status in ("open", "awaiting_advice")]
 
     def ensure_active_arc(self, lang: str = "th", now: datetime | None = None) -> MiniArc:
         """Ensure the companion always has at least one ongoing multi-day storyline."""

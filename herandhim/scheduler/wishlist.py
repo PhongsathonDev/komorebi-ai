@@ -36,6 +36,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .. import config
+from ..core import timectx
 from ..core.jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -90,7 +91,7 @@ class Wish:
             id=uuid.uuid4().hex[:12],
             text=text.strip(),
             urgency=urgency if urgency in URGENCY_WEIGHTS else "medium",
-            created_at=datetime.now().isoformat(timespec="seconds"),
+            created_at=timectx.now_in_bot_tz().replace(tzinfo=None).isoformat(timespec="seconds"),
             context=context or {},
             check_in_after=norm_check_in,
             kind=norm_kind,
@@ -186,7 +187,7 @@ class WishlistManager:
             for w in wishes:
                 if w.id == wish_id and w.status == "pending":
                     w.status = "fulfilled"
-                    w.fulfilled_at = datetime.now().isoformat(timespec="seconds")
+                    w.fulfilled_at = timectx.now_in_bot_tz().replace(tzinfo=None).isoformat(timespec="seconds")
                     self._save(wishes)
                     return True
             return False
@@ -209,7 +210,7 @@ class WishlistManager:
             wishes = self._load()
             for w in wishes:
                 if w.id == wish_id:
-                    w.last_surfaced_at = datetime.now().isoformat(timespec="seconds")
+                    w.last_surfaced_at = timectx.now_in_bot_tz().replace(tzinfo=None).isoformat(timespec="seconds")
                     w.surface_count += 1
                     self._save(wishes)
                     return
@@ -222,7 +223,7 @@ class WishlistManager:
             created = datetime.fromisoformat(created_at)
         except (ValueError, TypeError):
             return 0.5
-        days_old = max(0.0, (datetime.now() - created).total_seconds() / 86400)
+        days_old = max(0.0, (timectx.now_in_bot_tz().replace(tzinfo=None) - created).total_seconds() / 86400)
         # Exponential decay with floor at 0.3
         decay = 0.5 ** (days_old / RECENCY_HALF_LIFE_DAYS)
         return max(0.3, decay)
@@ -240,7 +241,7 @@ class WishlistManager:
         return 1.0      # 18-23, evening, prime nudge time
 
     def score(self, wish: Wish, now: datetime | None = None) -> float:
-        now = now or datetime.now()
+        now = now or timectx.now_in_bot_tz()
         if now.tzinfo is not None:
             now = now.replace(tzinfo=None)
 
@@ -281,7 +282,7 @@ class WishlistManager:
 
     def due_followups(self, now: datetime | None = None, *, max_surfaces: int = 3) -> list[Wish]:
         """Return pending follow-up/craving wishes whose ``check_in_after`` is due."""
-        cur = now or datetime.now()
+        cur = now or timectx.now_in_bot_tz()
         if cur.tzinfo is not None:
             cur = cur.replace(tzinfo=None)
         due: list[tuple[datetime, Wish]] = []
@@ -313,7 +314,7 @@ class WishlistManager:
                 threshold: float = DEFAULT_TRIGGER_THRESHOLD) -> list[tuple[Wish, float]]:
         """Return (wish, score) pairs whose score is at/above threshold,
         highest-scored first."""
-        now = now or datetime.now()
+        now = now or timectx.now_in_bot_tz()
         ranked = [
             (w, self.score(w, now))
             for w in self.list_pending()

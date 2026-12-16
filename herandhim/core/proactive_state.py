@@ -14,8 +14,6 @@ Maintains:
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,6 +22,7 @@ from typing import Any
 
 from .. import config
 from . import timectx
+from .jsonl_utils import atomic_write_json
 
 _lock = threading.Lock()
 _unanswered: dict[str, int] = {}
@@ -37,19 +36,7 @@ _RETENTION_DAYS = 30
 
 
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2, ensure_ascii=False)
-            fh.write("\n")
-        os.replace(tmp_name, path)
-    finally:
-        if os.path.exists(tmp_name):
-            try:
-                os.remove(tmp_name)
-            except OSError:
-                pass
+    atomic_write_json(path, data)
 
 
 def _parse_iso(ts_str: str) -> datetime | None:

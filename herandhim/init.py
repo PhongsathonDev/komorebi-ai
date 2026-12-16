@@ -61,10 +61,10 @@ def init(project_path: str | None = None) -> None:
             print(f"  - Created {target} (empty)")
             # Minimal fallback content for directories with no template
             if component == "memory":
-                with open(os.path.join(target, "MEMORY.md"), "w") as f:
+                with open(os.path.join(target, "MEMORY.md"), "w", encoding="utf-8") as f:
                     f.write("# Long-Term Memory\n")
             elif component == "knowledge":
-                with open(os.path.join(target, "README.txt"), "w") as f:
+                with open(os.path.join(target, "README.txt"), "w", encoding="utf-8") as f:
                     f.write("Add your knowledge-base .txt files here.\n")
 
     print("\nInitialisation complete. Start your agent with this context directory.")

@@ -219,7 +219,8 @@ class LinePushQuota:
 
     @staticmethod
     def _current_month() -> str:
-        return datetime.now().strftime("%Y-%m")
+        from ..core import timectx
+        return timectx.now_in_bot_tz().strftime("%Y-%m")
 
     def _load_unlocked(self) -> dict[str, Any]:
         month = self._current_month()
@@ -234,9 +235,8 @@ class LinePushQuota:
         return {"month": month, "used": 0}
 
     def _save_unlocked(self, data: dict[str, Any]) -> None:
-        fp = self._file_path()
-        fp.parent.mkdir(parents=True, exist_ok=True)
-        fp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        from ..core.jsonl_utils import atomic_write_json
+        atomic_write_json(self._file_path(), data)
 
     def can_push(self, count: int = 1) -> bool:
         """Return True if *count* push messages fit within the monthly cap."""

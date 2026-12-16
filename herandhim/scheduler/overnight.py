@@ -68,9 +68,18 @@ def register_overnight_consolidation(
     )
     hour = min(max(hour, 0), 23)
 
+    tz_arg = None
+    try:
+        from zoneinfo import ZoneInfo
+
+        from ..core import timectx
+        tz_arg = ZoneInfo(timectx.bot_timezone())
+    except Exception:
+        tz_arg = None
+
     scheduler.add_job(
         _overnight_job,
-        trigger=CronTrigger(hour=hour, minute=RUN_MINUTE),
+        trigger=CronTrigger(hour=hour, minute=RUN_MINUTE, timezone=tz_arg),
         id=JOB_ID,
         args=[provider, session_manager],
         replace_existing=True,

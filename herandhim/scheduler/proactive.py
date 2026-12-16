@@ -26,7 +26,7 @@ import json
 import logging
 import os
 import random
-import tempfile
+import threading
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -39,6 +39,7 @@ from .. import config
 from ..core import lang as _lang
 from ..core import proactive_state as _pstate
 from ..core import timectx
+from ..core.jsonl_utils import atomic_write_json
 
 if TYPE_CHECKING:
     from ..channels.line_bot import LineBot
@@ -491,6 +492,7 @@ def _proactive_chat(agent, prompt: str) -> str:
 # ── Unified Proactive Queue, Hard Gates & D-Reflection (6.3) ─────────────────
 
 _DRAFT_TTL_HOURS = 24
+_DRAFTS_LOCK = threading.RLock()
 
 
 @dataclass
@@ -515,64 +517,53 @@ def _drafts_path() -> Path:
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2, ensure_ascii=False)
-            fh.write("\n")
-        os.replace(tmp_name, path)
-    finally:
-        if os.path.exists(tmp_name):
-            try:
-                os.remove(tmp_name)
-            except OSError:
-                pass
+    atomic_write_json(path, payload)
 
 
 def load_proactive_drafts(now: datetime | None = None) -> list[ProactiveCandidate]:
     """Load non-expired deferred proactive candidates from ``proactive_drafts.json``."""
-    p = _drafts_path()
-    if not p.is_file():
-        return []
-    try:
-        raw = json.loads(p.read_text(encoding="utf-8"))
-        if not isinstance(raw, list):
+    with _DRAFTS_LOCK:
+        p = _drafts_path()
+        if not p.is_file():
             return []
-    except (OSError, json.JSONDecodeError, ValueError):
-        return []
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(raw, list):
+                return []
+        except (OSError, json.JSONDecodeError, ValueError):
+            return []
 
-    cur = (now or timectx.now_in_bot_tz()).replace(tzinfo=None)
-    cutoff = cur - timedelta(hours=_DRAFT_TTL_HOURS)
-    out: list[ProactiveCandidate] = []
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        created_raw = str(item.get("created_at") or "")
-        if created_raw:
-            try:
-                created_dt = datetime.fromisoformat(created_raw).replace(tzinfo=None)
-                if created_dt < cutoff:
-                    continue
-            except ValueError:
-                pass
-        cid = str(item.get("id") or "").strip()
-        src = str(item.get("source") or "").strip()
-        if not cid or not src:
-            continue
-        out.append(
-            ProactiveCandidate(
-                id=cid,
-                source=src,
-                topic=str(item.get("topic") or ""),
-                prompt_hint=str(item.get("prompt_hint") or ""),
-                priority=int(item.get("priority") or 40),
-                urgency=float(item.get("urgency") or 0.5),
-                allow_when_busy=bool(item.get("allow_when_busy", False)),
-                metadata=dict(item.get("metadata") or {}),
+        cur = (now or timectx.now_in_bot_tz()).replace(tzinfo=None)
+        cutoff = cur - timedelta(hours=_DRAFT_TTL_HOURS)
+        out: list[ProactiveCandidate] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            created_raw = str(item.get("created_at") or "")
+            if created_raw:
+                try:
+                    created_dt = datetime.fromisoformat(created_raw).replace(tzinfo=None)
+                    if created_dt < cutoff:
+                        continue
+                except ValueError:
+                    pass
+            cid = str(item.get("id") or "").strip()
+            src = str(item.get("source") or "").strip()
+            if not cid or not src:
+                continue
+            out.append(
+                ProactiveCandidate(
+                    id=cid,
+                    source=src,
+                    topic=str(item.get("topic") or ""),
+                    prompt_hint=str(item.get("prompt_hint") or ""),
+                    priority=int(item.get("priority") or 40),
+                    urgency=float(item.get("urgency") or 0.5),
+                    allow_when_busy=bool(item.get("allow_when_busy", False)),
+                    metadata=dict(item.get("metadata") or {}),
+                )
             )
-        )
-    return out
+        return out
 
 
 def save_proactive_drafts(
@@ -582,33 +573,35 @@ def save_proactive_drafts(
 ) -> None:
     """Persist meaningful deferred candidates (excluding plain check-ins) with 24h TTL."""
     cur = (now or timectx.now_in_bot_tz()).replace(tzinfo=None)
-    existing = {d.id: d for d in load_proactive_drafts(now=cur)}
-    for c in candidates:
-        if c.source == "checkin":
-            continue
-        existing[c.id] = c
+    with _DRAFTS_LOCK:
+        existing = {d.id: d for d in load_proactive_drafts(now=cur)}
+        for c in candidates:
+            if c.source == "checkin":
+                continue
+            existing[c.id] = c
 
-    rows: list[dict[str, Any]] = []
-    for c in sorted(existing.values(), key=lambda x: x.priority, reverse=True)[:12]:
-        d = c.to_dict()
-        d["created_at"] = cur.isoformat(timespec="seconds")
-        rows.append(d)
-    _atomic_write_json(_drafts_path(), rows)
+        rows: list[dict[str, Any]] = []
+        for c in sorted(existing.values(), key=lambda x: x.priority, reverse=True)[:12]:
+            d = c.to_dict()
+            d["created_at"] = cur.isoformat(timespec="seconds")
+            rows.append(d)
+        _atomic_write_json(_drafts_path(), rows)
 
 
 def remove_proactive_draft(candidate_id: str) -> None:
     """Remove a delivered or skipped candidate from ``proactive_drafts.json``."""
-    p = _drafts_path()
-    if not p.is_file():
-        return
-    try:
-        raw = json.loads(p.read_text(encoding="utf-8"))
-        if not isinstance(raw, list):
+    with _DRAFTS_LOCK:
+        p = _drafts_path()
+        if not p.is_file():
             return
-    except (OSError, json.JSONDecodeError, ValueError):
-        return
-    filtered = [r for r in raw if isinstance(r, dict) and r.get("id") != candidate_id]
-    _atomic_write_json(p, filtered)
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(raw, list):
+                return
+        except (OSError, json.JSONDecodeError, ValueError):
+            return
+        filtered = [r for r in raw if isinstance(r, dict) and r.get("id") != candidate_id]
+        _atomic_write_json(p, filtered)
 
 
 def evaluate_hard_gates(
@@ -676,9 +669,10 @@ def evaluate_hard_gates(
             return False, "min_gap_backoff"
 
     streak = store.get_ignore_streak(session_id)
-    if candidate.source == "checkin":
+    if candidate.source in ("checkin", "scheduled_selfie"):
         if streak >= 3:
             return False, "ignore_streak_paused"
+    if candidate.source == "checkin":
         if not store.likely_active(session_id, now.hour, now=now):
             return False, "user_unlikely_active"
 
@@ -730,10 +724,10 @@ def select_best_candidate_d_reflection(
         action = str(data.get("action") or "send").strip().lower()
         if action not in ("send", "defer", "skip"):
             action = "send"
-        sel_id = str(data.get("selected_id") or top.id).strip()
+        sel_id = str(data.get("selected_id") or "").strip()
         valid_ids = {c.id for c in ordered}
         if sel_id not in valid_ids:
-            sel_id = top.id
+            sel_id = "" if action == "skip" else top.id
         return {
             "action": action,
             "selected_id": sel_id,
@@ -1559,18 +1553,13 @@ class ProactiveMessenger:
 
         # Optionally attach a selfie — gated by config probability and Seedream key.
         if candidate is None or candidate.source != "photo_throwback":
-            await self._maybe_send_selfie(chat_id, channel=channel)
+            await self._maybe_send_selfie(chat_id, channel=channel, now=now)
         return True
 
     async def _maybe_send_wish(
         self, chat_id: int | str, now: datetime, *, channel: str = "telegram",
     ) -> bool:
-        """If a pending wish scores high enough, surface it and return True.
-
-        Wish-driven nudges preempt the random proactive roll, consume one of
-        the maxDaily slots, and reset the wish's last_surfaced_at so it
-        doesn't fire again within the cool-down window.
-        """
+        """If a pending wish scores high enough, surface it through Unified Hard Gates."""
         if not self._can_deliver(channel):
             return False
         try:
@@ -1583,11 +1572,61 @@ class ProactiveMessenger:
         if not due:
             return False
         wish, score = due[0]
+
+        session_id = self._chat_session_id(chat_id, channel=channel)
+        agent = self._sm.get_or_create(session_id)
+
+        avail = "free"
+        try:
+            from ..core import life_sim as _life_sim
+            avail = str(_life_sim.get_current_activity(now).get("availability") or "free")
+        except Exception:
+            avail = "free"
+
+        stage = "getting_close"
+        try:
+            stage = agent.memory.relationship.get_stage()
+        except Exception:
+            stage = "getting_close"
+
+        focus_quiet = False
+        try:
+            from ..core.co_experience import CoExperienceStore
+            focus_quiet = CoExperienceStore().is_quiet_focus_active(session_id, now=now)
+        except Exception:
+            focus_quiet = False
+
+        cand = ProactiveCandidate(
+            id=f"wish:{wish.id}",
+            source="wishlist",
+            topic=wish.text[:80],
+            prompt_hint=wish.text,
+            priority=75,
+            urgency=min(1.0, float(score)),
+            allow_when_busy=False,
+            metadata={"wish_id": wish.id, "wish_text": wish.text},
+        )
+        allowed, reason = evaluate_hard_gates(
+            cand,
+            session_id=session_id,
+            now=now,
+            quiet_range=self._quiet_range(),
+            max_daily=self._max_daily(),
+            stage=stage,
+            companion_availability=avail,
+            can_deliver=True,
+            enabled=config.get_bool("proactive", "enabled", default=True),
+            presence=_pstate.get_presence_store(),
+            channel_today_count=self._channel_count(channel),
+            focus_quiet_active=focus_quiet,
+        )
+        if not allowed:
+            logger.debug("[Proactive:%s] Hard gate blocked wish %s (%s)", channel, wish.id, reason)
+            return False
+
         logger.info("[Proactive:%s] Wish '%s' due (score=%.3f)", channel, wish.text[:40], score)
 
         prompt = _build_wish_prompt(wish.text, now)
-        session_id = self._chat_session_id(chat_id, channel=channel)
-        agent = self._sm.get_or_create(session_id)
         loop = asyncio.get_running_loop()
         try:
             async with self._sm.acquire(session_id):
@@ -1608,7 +1647,7 @@ class ProactiveMessenger:
             if not sent:
                 return False
             count = self._increment_count(channel)
-            _pstate.record_sent(session_id)
+            _pstate.record_sent(session_id, now=now)
             wl.mark_surfaced(wish.id)
             logger.info(
                 "[Proactive:%s] Surfaced wish #%d to %s (id=%s)",
@@ -1619,10 +1658,33 @@ class ProactiveMessenger:
             logger.error("[Proactive:%s] Wish delivery failed: %s", channel, exc)
             return False
 
-    async def _maybe_send_selfie(self, chat_id: int | str, *, channel: str = "telegram") -> None:
+    async def _maybe_send_selfie(
+        self,
+        chat_id: int | str,
+        *,
+        channel: str = "telegram",
+        now: datetime | None = None,
+    ) -> None:
         """Roll the dice on attaching a selfie after a proactive message."""
         if not self._can_deliver(channel):
             return
+        cur = now or timectx.now_in_bot_tz()
+        if self._in_quiet_hours(cur.hour):
+            return
+        try:
+            from ..core import life_sim as _life_sim
+            avail = str(_life_sim.get_current_activity(cur).get("availability") or "free").lower()
+            if avail in ("sleeping", "busy", "commuting"):
+                return
+        except Exception:
+            pass
+        try:
+            from ..core.co_experience import CoExperienceStore
+            sid = self._chat_session_id(chat_id, channel=channel)
+            if CoExperienceStore().is_quiet_focus_active(sid, now=cur):
+                return
+        except Exception:
+            pass
         try:
             from ..core.image_gen import take_selfie
             from ..core.image_gen.selfie import is_enabled
@@ -1636,10 +1698,11 @@ class ProactiveMessenger:
 
         loop = asyncio.get_running_loop()
         try:
-            result = await loop.run_in_executor(None, take_selfie)
+            result = await loop.run_in_executor(None, lambda: take_selfie(now=cur))
             if channel == "line":
                 if self._line_bot is not None:
-                    await self._line_bot.send_photo(str(chat_id), result.path, caption=result.caption())
+                    cap = result.caption() if self._line_bot.quota.can_push(2) else ""
+                    await self._line_bot.send_photo(str(chat_id), result.path, caption=cap)
             elif self._telegram_bot is not None:
                 await self._telegram_bot.send_photo(
                     chat_id, result.path, caption=result.caption(),
@@ -1688,7 +1751,7 @@ class ProactiveMessenger:
         lo, hi = self._prob_range()
         q_start, q_end = self._quiet_range()
         counts: dict[str, int] = {}
-        if self._today == date.today():
+        if self._today == timectx.now_in_bot_tz().date():
             counts = dict(self._today_counts)
             tg_count = self._channel_count("telegram")
             if tg_count > 0:

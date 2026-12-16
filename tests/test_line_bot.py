@@ -623,9 +623,11 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
         )
 
         # 1. Proactive message consumes 1 push slot
+        t_morning = datetime(2026, 12, 16, 10, 0)
+        t_afternoon = datetime(2026, 12, 16, 16, 0)
         proactive = ProactiveMessenger(session_manager=self.sm, line_bot=bot)
         with patch.object(proactive, "_maybe_send_selfie", AsyncMock()):
-            await proactive._generate_and_send("Upro", datetime.now(), channel="line")
+            await proactive._generate_and_send("Upro", t_morning, channel="line")
         self.assertEqual(quota.status()["used"], 1)
         self.assertEqual(proactive._today_counts.get("line"), 1)
 
@@ -645,17 +647,17 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
 
         selfie_sched = SelfieScheduler(line_bot=bot)
         with patch("herandhim.scheduler.selfie_task.take_selfie", return_value=fake_result) as mock_selfie:
-            await selfie_sched._fire()
+            await selfie_sched._fire(now=t_afternoon)
             self.assertEqual(mock_selfie.call_count, 1)
         self.assertEqual(quota.status()["used"], 3)
 
         # 3. Exhausted quota -> neither proactive nor selfie triggers LLM/image generation
         prev_calls = len(self.agents["line:Upro"].received_inputs)
-        await proactive._tick("Upro", channel="line")
+        await proactive._tick("Upro", channel="line", now=t_afternoon)
         self.assertEqual(len(self.agents["line:Upro"].received_inputs), prev_calls)
 
         with patch("herandhim.scheduler.selfie_task.take_selfie", return_value=fake_result) as mock_selfie_blocked:
-            await selfie_sched._fire()
+            await selfie_sched._fire(now=t_afternoon)
             self.assertEqual(mock_selfie_blocked.call_count, 0)
 
         await client.aclose()

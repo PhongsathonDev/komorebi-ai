@@ -25,14 +25,17 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import uuid
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
 from typing import Any
 
 from .. import config
+from . import timectx
+from .jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
+_BUCKET_LOCK = threading.RLock()
 
 
 def _path() -> str:
@@ -58,7 +61,7 @@ class BucketItem:
             text=text.strip(),
             category=category if category in {"general", "travel", "food",
                                               "experience", "milestone"} else "general",
-            added_at=datetime.now().isoformat(timespec="seconds"),
+            added_at=timectx.now_in_bot_tz().replace(tzinfo=None).isoformat(timespec="seconds"),
             note=note.strip(),
             tags=list(tags or []),
         )
@@ -72,55 +75,59 @@ class BucketListManager:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
 
     def _load(self) -> list[BucketItem]:
-        if not os.path.isfile(self.path):
-            return []
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return [BucketItem(**w) for w in data]
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.warning("[BucketList] failed to load: %s", exc)
-            return []
+        with _BUCKET_LOCK:
+            if not os.path.isfile(self.path):
+                return []
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                return [BucketItem(**w) for w in data]
+            except (OSError, json.JSONDecodeError) as exc:
+                logger.warning("[BucketList] failed to load: %s", exc)
+                return []
 
     def _save(self, items: list[BucketItem]) -> None:
-        with open(self.path, "w", encoding="utf-8") as f:
-            json.dump([asdict(w) for w in items], f, indent=2, ensure_ascii=False)
+        with _BUCKET_LOCK:
+            atomic_write_json(self.path, [asdict(w) for w in items], trailing_newline=False)
 
     # ── CRUD ─────────────────────────────────────────────────────────────
 
     def add(self, text: str, category: str = "general",
             note: str = "", tags: list[str] | None = None) -> BucketItem:
-        items = self._load()
-        # Dedupe by identical pending text
-        for it in items:
-            if it.status == "pending" and it.text.strip() == text.strip():
-                return it
-        item = BucketItem.new(text, category, note, tags)
-        items.append(item)
-        self._save(items)
-        logger.info("[BucketList] added '%s' (%s)", item.text[:50], item.category)
-        return item
+        with _BUCKET_LOCK:
+            items = self._load()
+            # Dedupe by identical pending text
+            for it in items:
+                if it.status == "pending" and it.text.strip() == text.strip():
+                    return it
+            item = BucketItem.new(text, category, note, tags)
+            items.append(item)
+            self._save(items)
+            logger.info("[BucketList] added '%s' (%s)", item.text[:50], item.category)
+            return item
 
     def mark_done(self, item_id: str, note: str = "") -> bool:
-        items = self._load()
-        for it in items:
-            if it.id == item_id and it.status == "pending":
-                it.status = "done"
-                it.done_at = datetime.now().isoformat(timespec="seconds")
-                if note:
-                    it.note = (it.note + " — " + note).strip(" —")
-                self._save(items)
-                return True
-        return False
+        with _BUCKET_LOCK:
+            items = self._load()
+            for it in items:
+                if it.id == item_id and it.status == "pending":
+                    it.status = "done"
+                    it.done_at = timectx.now_in_bot_tz().replace(tzinfo=None).isoformat(timespec="seconds")
+                    if note:
+                        it.note = (it.note + " — " + note).strip(" —")
+                    self._save(items)
+                    return True
+            return False
 
     def drop(self, item_id: str) -> bool:
-        items = self._load()
-        for it in items:
-            if it.id == item_id and it.status == "pending":
-                it.status = "dropped"
-                self._save(items)
-                return True
-        return False
+        with _BUCKET_LOCK:
+            items = self._load()
+            for it in items:
+                if it.id == item_id and it.status == "pending":
+                    it.status = "dropped"
+                    self._save(items)
+                    return True
+            return False
 
     def list_pending(self, category: str | None = None) -> list[BucketItem]:
         items = self._load()

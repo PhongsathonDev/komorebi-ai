@@ -18,14 +18,17 @@ import json
 import logging
 import os
 import shutil
-import tempfile
+import threading
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
 from ... import config
+from .. import timectx
+from ..jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
+_ALBUM_LOCK = threading.RLock()
 
 
 def _photos_dir() -> str:
@@ -43,7 +46,11 @@ class PhotoAlbum:
         self.root = root or _photos_dir()
         self.retention_days = retention_days
         os.makedirs(self.root, exist_ok=True)
-        os.makedirs(_reference_dir(), exist_ok=True)
+        os.makedirs(self._ref_dir, exist_ok=True)
+
+    @property
+    def _ref_dir(self) -> str:
+        return os.path.join(self.root, "reference")
 
     # ── Index ────────────────────────────────────────────────────────────
 
@@ -52,36 +59,27 @@ class PhotoAlbum:
         return os.path.join(self.root, "index.json")
 
     def _load_index(self) -> list[dict[str, Any]]:
-        if not os.path.exists(self._index_path):
-            return []
-        try:
-            with open(self._index_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, list):
-                return data
-            return data.get("entries", [])
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.warning("[PhotoAlbum] failed to load index: %s", exc)
-            return []
+        with _ALBUM_LOCK:
+            if not os.path.exists(self._index_path):
+                return []
+            try:
+                with open(self._index_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, list):
+                    return data
+                return data.get("entries", [])
+            except (OSError, json.JSONDecodeError) as exc:
+                logger.warning("[PhotoAlbum] failed to load index: %s", exc)
+                return []
 
     def _save_index(self, entries: list[dict[str, Any]]) -> None:
-        os.makedirs(self.root, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".album_index_", suffix=".tmp", dir=self.root)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(entries, f, indent=2, ensure_ascii=False)
-            os.replace(tmp, self._index_path)
-        finally:
-            if os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
+        with _ALBUM_LOCK:
+            atomic_write_json(self._index_path, entries, trailing_newline=False)
 
     # ── Reference images ─────────────────────────────────────────────────
 
     def list_references(self) -> list[str]:
-        d = _reference_dir()
+        d = self._ref_dir
         if not os.path.isdir(d):
             return []
         return sorted(
@@ -101,7 +99,7 @@ class PhotoAlbum:
         """Promote ``src_path`` to THE canonical face reference (replacing any
         existing one).  Returns the stored path."""
         import shutil
-        d = _reference_dir()
+        d = self._ref_dir
         os.makedirs(d, exist_ok=True)
         for old in self.list_references():     # one face only — clear the rest
             try:
@@ -115,7 +113,7 @@ class PhotoAlbum:
     def save_reference_bytes(self, data: bytes) -> str:
         """Write raw image bytes as the canonical reference, so the same
         face anchors every future shot."""
-        d = _reference_dir()
+        d = self._ref_dir
         os.makedirs(d, exist_ok=True)
         dst = os.path.join(d, self.REFERENCE_NAME)
         with open(dst, "wb") as f:
@@ -150,7 +148,7 @@ class PhotoAlbum:
         if not os.path.isfile(src_path):
             raise FileNotFoundError(src_path)
 
-        now = datetime.now()
+        now = timectx.now_in_bot_tz().replace(tzinfo=None)
         ext = os.path.splitext(src_path)[1] or ".jpg"
         name = f"{now.strftime('%Y-%m-%d_%H%M%S')}_{kind}{ext}"
         dst = os.path.join(self.root, name)
@@ -177,9 +175,10 @@ class PhotoAlbum:
             "prompt": prompt,
             **metadata,
         }
-        entries = self._load_index()
-        entries.append(entry)
-        self._save_index(entries)
+        with _ALBUM_LOCK:
+            entries = self._load_index()
+            entries.append(entry)
+            self._save_index(entries)
         return dst
 
     def add_user_photo_bytes(
@@ -193,7 +192,7 @@ class PhotoAlbum:
         timestamp: datetime | None = None,
     ) -> dict[str, Any]:
         """Store a photo the user sent in the shared album with memory caption."""
-        now = timestamp or datetime.now()
+        now = timestamp or timectx.now_in_bot_tz()
         if now.tzinfo is not None:
             now = now.replace(tzinfo=None)
         ext = ".png" if "png" in mime.lower() else (".webp" if "webp" in mime.lower() else ".jpg")
@@ -215,9 +214,10 @@ class PhotoAlbum:
             "prompt": "",
             **(metadata or {}),
         }
-        entries = self._load_index()
-        entries.append(entry)
-        self._save_index(entries)
+        with _ALBUM_LOCK:
+            entries = self._load_index()
+            entries.append(entry)
+            self._save_index(entries)
         return entry
 
     def add_user_photo_data_url(
@@ -271,18 +271,19 @@ class PhotoAlbum:
 
     def pin(self, photo_ref: str, *, pinned: bool = True, caption: str | None = None) -> bool:
         """Pin (or unpin) a photo so retention cleanup never deletes it."""
-        entries = self._load_index()
-        changed = False
-        for e in entries:
-            if self._matches_ref(e, photo_ref):
-                e["pinned"] = bool(pinned)
-                if caption is not None:
-                    e["caption"] = str(caption).strip()[:240]
-                changed = True
-                break
-        if changed:
-            self._save_index(entries)
-        return changed
+        with _ALBUM_LOCK:
+            entries = self._load_index()
+            changed = False
+            for e in entries:
+                if self._matches_ref(e, photo_ref):
+                    e["pinned"] = bool(pinned)
+                    if caption is not None:
+                        e["caption"] = str(caption).strip()[:240]
+                    changed = True
+                    break
+            if changed:
+                self._save_index(entries)
+            return changed
 
     def unpin(self, photo_ref: str) -> bool:
         return self.pin(photo_ref, pinned=False)
@@ -293,7 +294,7 @@ class PhotoAlbum:
     # ── Query ────────────────────────────────────────────────────────────
 
     def recent(self, days: int = 7, kind: str | None = None) -> list[dict[str, Any]]:
-        cutoff = datetime.now() - timedelta(days=days)
+        cutoff = timectx.now_in_bot_tz().replace(tzinfo=None) - timedelta(days=days)
         out = []
         for e in self._load_index():
             try:
@@ -323,7 +324,7 @@ class PhotoAlbum:
         prefer_pinned: bool = True,
     ) -> list[dict[str, Any]]:
         """Return past album entries suitable for a throwback memory message."""
-        cur = now or datetime.now()
+        cur = now or timectx.now_in_bot_tz()
         if cur.tzinfo is not None:
             cur = cur.replace(tzinfo=None)
         min_age = timedelta(days=max(0, int(min_age_days)))
@@ -364,60 +365,67 @@ class PhotoAlbum:
         return out
 
     def mark_throwback_sent(self, photo_ref: str, now: datetime | None = None) -> bool:
-        cur = now or datetime.now()
+        cur = now or timectx.now_in_bot_tz()
         if cur.tzinfo is not None:
             cur = cur.replace(tzinfo=None)
-        entries = self._load_index()
-        changed = False
-        for e in entries:
-            if self._matches_ref(e, photo_ref):
-                e["throwback_count"] = int(e.get("throwback_count") or 0) + 1
-                e["last_throwback_at"] = cur.isoformat(timespec="seconds")
-                changed = True
-                break
-        if changed:
-            self._save_index(entries)
-        return changed
+        with _ALBUM_LOCK:
+            entries = self._load_index()
+            changed = False
+            for e in entries:
+                if self._matches_ref(e, photo_ref):
+                    e["throwback_count"] = int(e.get("throwback_count") or 0) + 1
+                    e["last_throwback_at"] = cur.isoformat(timespec="seconds")
+                    changed = True
+                    break
+            if changed:
+                self._save_index(entries)
+            return changed
 
     # ── Cleanup ──────────────────────────────────────────────────────────
 
-    def cleanup(self, now: datetime | None = None) -> int:
+    def cleanup(self, now: datetime | None = None, *, dry_run: bool = False) -> int:
         """Delete unpinned photos older than ``retention_days``. Returns count removed."""
-        cur = now or datetime.now()
+        cur = now or timectx.now_in_bot_tz()
         if cur.tzinfo is not None:
             cur = cur.replace(tzinfo=None)
         cutoff = cur - timedelta(days=self.retention_days)
-        entries = self._load_index()
-        keep: list[dict[str, Any]] = []
-        removed = 0
-        for e in entries:
-            if bool(e.get("pinned", False)):
-                keep.append(e)
-                continue
-            try:
-                ts = datetime.fromisoformat(e["timestamp"])
-                if ts.tzinfo is not None:
-                    ts = ts.replace(tzinfo=None)
-            except (KeyError, ValueError):
-                keep.append(e)
-                continue
-            if ts < cutoff:
-                path = e.get("path", "")
-                if path and os.path.isfile(path):
-                    try:
-                        os.remove(path)
-                        removed += 1
-                    except OSError as exc:
-                        logger.warning("[PhotoAlbum] failed to delete %s: %s", path, exc)
-                        keep.append(e)
-                        continue
-            else:
-                keep.append(e)
-        self._save_index(keep)
-        if removed:
-            logger.info("[PhotoAlbum] cleaned up %d photo(s) older than %d days",
-                        removed, self.retention_days)
-        return removed
+        with _ALBUM_LOCK:
+            entries = self._load_index()
+            keep: list[dict[str, Any]] = []
+            removed = 0
+            for e in entries:
+                if bool(e.get("pinned", False)):
+                    keep.append(e)
+                    continue
+                try:
+                    ts = datetime.fromisoformat(e["timestamp"])
+                    if ts.tzinfo is not None:
+                        ts = ts.replace(tzinfo=None)
+                except (KeyError, ValueError):
+                    keep.append(e)
+                    continue
+                if ts < cutoff:
+                    path = e.get("path", "")
+                    if path and os.path.isfile(path):
+                        if dry_run:
+                            removed += 1
+                            keep.append(e)
+                            continue
+                        try:
+                            os.remove(path)
+                            removed += 1
+                        except OSError as exc:
+                            logger.warning("[PhotoAlbum] failed to delete %s: %s", path, exc)
+                            keep.append(e)
+                            continue
+                else:
+                    keep.append(e)
+            if not dry_run:
+                self._save_index(keep)
+            if removed and not dry_run:
+                logger.info("[PhotoAlbum] cleaned up %d photo(s) older than %d days",
+                            removed, self.retention_days)
+            return removed
 
 
 

@@ -32,11 +32,21 @@ def _detect_local_timezone() -> str:
     """Detect the local IANA timezone for cron scheduling.
 
     Check order:
-    1. TZ environment variable
-    2. /etc/localtime symlink (Linux/macOS)
-    3. time.timezone offset → Etc/GMT±N
+    1. Configured ``persona.timezone`` / ``BOT_TIMEZONE`` (if valid ZoneInfo)
+    2. ``TZ`` environment variable
+    3. ``/etc/localtime`` symlink (Linux/macOS)
+    4. ``time.timezone`` offset -> ``Etc/GMT±N``
     """
-    # 1. Explicit TZ env var
+    try:
+        from zoneinfo import ZoneInfo
+        cfg_tz = config.get_str("persona", "timezone", default="") or os.environ.get("BOT_TIMEZONE") or ""
+        if cfg_tz:
+            ZoneInfo(cfg_tz)
+            return cfg_tz
+    except Exception:
+        pass
+
+    # 2. Explicit TZ env var
     tz = os.environ.get("TZ")
     if tz:
         return tz
@@ -156,7 +166,11 @@ def _ensure_runtime(provider: LLMProvider):
 
     if plan_is_stale():
         logger.info("[HerAndHim] Plan is stale or missing — generating now.")
-        asyncio.create_task(generate_daily_plan(provider))
+        try:
+            asyncio.get_running_loop()
+            asyncio.create_task(generate_daily_plan(provider))
+        except RuntimeError:
+            pass
 
     scheduler.start()
 
@@ -195,6 +209,25 @@ def reload_runtime_settings(provider: LLMProvider | None = None) -> dict:
     overnight_active = False
 
     if _global_scheduler is not None:
+        effective_provider = provider or _active_provider
+        if effective_provider is not None:
+            try:
+                register_daily_planner(_global_scheduler, effective_provider)
+            except Exception as exc:
+                logger.warning("[HerAndHim] Daily planner reload failed: %s", exc)
+
+        if _session_manager is not None:
+            try:
+                from .core.compaction import register_idle_compaction
+                register_idle_compaction(_global_scheduler, _session_manager)
+            except Exception as exc:
+                logger.warning("[HerAndHim] Idle compaction reload failed: %s", exc)
+            try:
+                from .core.reflex import register_reflex_check
+                register_reflex_check(_global_scheduler, _session_manager, effective_provider)
+            except Exception as exc:
+                logger.warning("[HerAndHim] Reflex check reload failed: %s", exc)
+
         if _proactive_messenger is not None:
             tg_bot = getattr(_proactive_messenger, "_telegram_bot", None)
             if tg_bot is not None:

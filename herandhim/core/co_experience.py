@@ -19,8 +19,6 @@ Storage: ``context/co_experience.json`` (atomic writes, thread-safe).
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import threading
 import uuid
 from dataclasses import asdict, dataclass, fields
@@ -29,6 +27,8 @@ from pathlib import Path
 from typing import Any
 
 from .. import config
+from . import timectx
+from .jsonl_utils import atomic_write_json
 
 _lock = threading.Lock()
 _VALID_MODES = frozenset({"focus", "watch_party", "listen_party"})
@@ -36,7 +36,7 @@ _VALID_STATUSES = frozenset({"active", "break", "completed", "cancelled"})
 
 
 def _to_naive_now(now: datetime | None = None) -> datetime:
-    dt = now or datetime.now()
+    dt = now or timectx.now_in_bot_tz()
     if dt.tzinfo is not None:
         return dt.replace(tzinfo=None)
     return dt
@@ -107,20 +107,7 @@ class CoExperienceStore:
             return []
 
     def _save_unlocked(self, items: list[CoExperienceSession]) -> None:
-        p = self.path
-        p.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump([asdict(x) for x in items[-30:]], fh, indent=2, ensure_ascii=False)
-                fh.write("\n")
-            os.replace(tmp_name, p)
-        finally:
-            if os.path.exists(tmp_name):
-                try:
-                    os.remove(tmp_name)
-                except OSError:
-                    pass
+        atomic_write_json(self.path, [asdict(x) for x in items[-30:]])
 
     @staticmethod
     def _expire_stale_unlocked(items: list[CoExperienceSession], cur: datetime) -> bool:

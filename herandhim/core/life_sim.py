@@ -16,12 +16,13 @@ import tempfile
 import threading
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from .. import config
 from . import timectx
+from .jsonl_utils import atomic_replace
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ AVAILABILITY_DELAY_RANGES: dict[str, tuple[float, float]] = {
 _TIME_RE = re.compile(r"(\d{1,2}):(\d{2})")
 _MD_SLOT_RE = re.compile(r"^\s*[-*]?\s*(\d{1,2}):(\d{2})\s+(.+?)\s*$")
 _CALLBACK_LOCK = threading.Lock()
+_PLAN_LOCK = threading.RLock()
 
 
 @dataclass
@@ -142,7 +144,8 @@ def _atomic_write_text(path: Path, content: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
-        os.replace(tmp_name, path)
+            fh.flush()
+        atomic_replace(tmp_name, path)
     finally:
         if os.path.exists(tmp_name):
             try:
@@ -402,9 +405,29 @@ def save_structured_plan(
     """Persist ``today_plan.json`` and rendered ``today_plan.md`` atomically."""
     jp = plan_json_path(base_dir)
     mp = plan_md_path(base_dir)
-    _atomic_write_text(jp, json.dumps(plan.to_dict(), indent=2, ensure_ascii=False) + "\n")
-    _atomic_write_text(mp, render_plan_markdown(plan, lang=lang))
+    with _PLAN_LOCK:
+        _atomic_write_text(jp, json.dumps(plan.to_dict(), indent=2, ensure_ascii=False) + "\n")
+        _atomic_write_text(mp, render_plan_markdown(plan, lang=lang))
     return jp, mp
+
+
+def _plan_valid_for_now(plan: StructuredDailyPlan, cur: datetime) -> bool:
+    """Validate that *plan* is current for *cur* (allowing overnight wrap before 07:00)."""
+    if not plan.slots:
+        return False
+    if not plan.date:
+        return True
+    try:
+        plan_date = date.fromisoformat(plan.date)
+    except ValueError:
+        return True
+    cur_date = cur.date()
+    if plan_date == cur_date:
+        return True
+    if plan_date == (cur_date - timedelta(days=1)) and cur.hour < 7:
+        linear = _linearize_slots(plan.slots)
+        return bool(linear and linear[-1][1] >= 1440)
+    return False
 
 
 def load_structured_plan(
@@ -413,50 +436,57 @@ def load_structured_plan(
     base_dir: str | Path | None = None,
 ) -> StructuredDailyPlan | None:
     """Load today's structured plan, falling back to ``today_plan.md`` if JSON is missing."""
+    cur = now or timectx.now_in_bot_tz()
     jp = plan_json_path(base_dir)
-    if jp.is_file():
-        try:
-            raw = json.loads(jp.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                slots: list[ScheduleSlot] = []
-                for item in raw.get("slots") or []:
-                    if not isinstance(item, dict):
-                        continue
-                    act = str(item.get("activity") or "").strip()
-                    start = str(item.get("start") or "").strip()
-                    if not act or not start:
-                        continue
-                    slots.append(
-                        _make_slot(
-                            start,
-                            str(item.get("end") or ""),
-                            act,
-                            location=str(item.get("location") or ""),
-                            availability=item.get("availability"),
-                            detail=str(item.get("detail") or ""),
+    with _PLAN_LOCK:
+        if jp.is_file():
+            try:
+                raw = json.loads(jp.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    slots: list[ScheduleSlot] = []
+                    for item in raw.get("slots") or []:
+                        if not isinstance(item, dict):
+                            continue
+                        act = str(item.get("activity") or "").strip()
+                        start = str(item.get("start") or "").strip()
+                        if not act or not start:
+                            continue
+                        slots.append(
+                            _make_slot(
+                                start,
+                                str(item.get("end") or ""),
+                                act,
+                                location=str(item.get("location") or ""),
+                                availability=item.get("availability"),
+                                detail=str(item.get("detail") or ""),
+                            )
                         )
-                    )
-                if slots:
-                    return StructuredDailyPlan(
-                        date=str(raw.get("date") or ""),
-                        mood=str(raw.get("mood") or ""),
-                        weather=str(raw.get("weather") or ""),
-                        holiday=str(raw.get("holiday") or ""),
-                        slots=slots,
-                    )
-        except (OSError, json.JSONDecodeError, ValueError):
-            logger.debug("[life_sim] failed to parse today_plan.json", exc_info=True)
+                    if slots:
+                        plan = StructuredDailyPlan(
+                            date=str(raw.get("date") or ""),
+                            mood=str(raw.get("mood") or ""),
+                            weather=str(raw.get("weather") or ""),
+                            holiday=str(raw.get("holiday") or ""),
+                            slots=slots,
+                        )
+                        return plan if _plan_valid_for_now(plan, cur) else None
+            except (OSError, json.JSONDecodeError, ValueError):
+                logger.debug("[life_sim] failed to parse today_plan.json", exc_info=True)
 
-    mp = plan_md_path(base_dir)
-    if mp.is_file():
-        try:
-            text = mp.read_text(encoding="utf-8")
-            slots = _parse_markdown_slots(text)
-            if slots:
-                day = (now or timectx.now_in_bot_tz()).date().isoformat()
-                return StructuredDailyPlan(date=day, slots=slots)
-        except OSError:
-            pass
+        mp = plan_md_path(base_dir)
+        if mp.is_file():
+            try:
+                text = mp.read_text(encoding="utf-8")
+                slots = _parse_markdown_slots(text)
+                if slots:
+                    from datetime import timezone as _tz
+                    mtime_dt = datetime.fromtimestamp(os.path.getmtime(mp), tz=_tz.utc)
+                    tzinfo = cur.tzinfo or timectx.now_in_bot_tz().tzinfo
+                    mtime_date = mtime_dt.astimezone(tzinfo).date()
+                    plan = StructuredDailyPlan(date=mtime_date.isoformat(), slots=slots)
+                    return plan if _plan_valid_for_now(plan, cur) else None
+            except OSError:
+                pass
     return None
 
 
@@ -770,6 +800,27 @@ def mark_callback_delivered(
         return changed
 
 
+def clear_pending_callbacks(
+    session_id: str,
+    *,
+    base_dir: str | Path | None = None,
+) -> int:
+    """Cancel undelivered delayed callbacks for *session_id* (Priority Override / active chat)."""
+    if not session_id:
+        return 0
+    path = callbacks_path(base_dir)
+    with _CALLBACK_LOCK:
+        items = _load_callbacks_unlocked(path)
+        kept = [
+            it for it in items
+            if it.get("delivered") or it.get("session_id") != session_id
+        ]
+        removed = len(items) - len(kept)
+        if removed:
+            _save_callbacks_unlocked(path, kept)
+        return removed
+
+
 __all__ = [
     "AVAILABILITY_DELAY_RANGES",
     "AVAILABILITY_STATES",
@@ -778,6 +829,7 @@ __all__ = [
     "StructuredDailyPlan",
     "build_life_status_directive",
     "callbacks_path",
+    "clear_pending_callbacks",
     "enqueue_delayed_callback",
     "get_current_activity",
     "get_due_callbacks",

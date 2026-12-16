@@ -455,17 +455,35 @@ def _plan_json_path() -> str:
 
 
 def plan_is_stale() -> bool:
-    """Return True if today's plan (json or md) is missing or was generated on a past day.
+    """Return True if today's plan (json or md) is missing, corrupt, or from a past day.
 
     Compares in the persona's timezone so the day boundary matches when the
     plan is regenerated (00:0x bot-tz), not the container's UTC midnight."""
     from datetime import timezone
+
+    from ..core import life_sim as _life_sim
+
     bot_now = timectx.now_in_bot_tz()
-    for path in (_plan_json_path(), _plan_path()):
-        if os.path.exists(path):
-            mtime = datetime.fromtimestamp(os.path.getmtime(path), tz=timezone.utc)
-            if mtime.astimezone(bot_now.tzinfo).date() == bot_now.date():
-                return False
+    jp = _plan_json_path()
+    if os.path.exists(jp):
+        mtime = datetime.fromtimestamp(os.path.getmtime(jp), tz=timezone.utc)
+        if mtime.astimezone(bot_now.tzinfo).date() == bot_now.date():
+            try:
+                raw = json.loads(open(jp, "r", encoding="utf-8").read())
+                if isinstance(raw, dict) and isinstance(raw.get("slots"), list) and len(raw["slots"]) > 0:
+                    return False
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+    mp = _plan_path()
+    if os.path.exists(mp):
+        mtime = datetime.fromtimestamp(os.path.getmtime(mp), tz=timezone.utc)
+        if mtime.astimezone(bot_now.tzinfo).date() == bot_now.date():
+            try:
+                with open(mp, "r", encoding="utf-8") as fh:
+                    if _life_sim._parse_markdown_slots(fh.read()):  # noqa: SLF001
+                        return False
+            except OSError:
+                pass
     return True
 
 
@@ -529,7 +547,7 @@ def _recent_affect_events(days: int = 1) -> list[dict]:
     paths = _glob.glob(os.path.join(
         home, "context", "groups", "*", "affect", "emotional_graph.jsonl"))
     paths.append(os.path.join(home, "context", "affect", "emotional_graph.jsonl"))
-    cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    cutoff = (timectx.now_in_bot_tz().replace(tzinfo=None) - timedelta(days=days)).isoformat(timespec="seconds")
     events: list[dict] = []
     for p in paths:
         try:
@@ -609,7 +627,8 @@ def _maybe_distill_relationship(provider: LLMProvider, now: datetime,
         pos = sum(1 for e in recent if e.get("sentiment") == "positive")
         neg = sum(1 for e in recent if e.get("sentiment") == "negative")
         tone = f"(last 30 days: {pos} warm moments, {neg} rough ones)"
-    lang_name = "中文" if is_zh else "English"
+    from ..core import lang as _lang
+    lang_name = "中文" if is_zh else ("ภาษาไทย (Thai)" if _lang.is_thai() else "English")
     prompt = (
         f"You are distilling a couple's relationship from the companion's own "
         f"memory notes. Write in {lang_name}, in second person addressed to HER "
@@ -626,10 +645,13 @@ def _maybe_distill_relationship(provider: LLMProvider, now: datetime,
         body = (r.choices[0].message.content or "").strip()
         if len(body) < 60:
             return
-        os.makedirs(os.path.dirname(evo_path), exist_ok=True)
-        with open(evo_path, "w", encoding="utf-8") as f:
-            f.write("<!-- auto-distilled monthly from memory; do not hand-edit -->\n"
-                    + body + "\n")
+        from pathlib import Path
+
+        from ..core.life_sim import _atomic_write_text
+        _atomic_write_text(
+            Path(evo_path),
+            "<!-- auto-distilled monthly from memory; do not hand-edit -->\n" + body + "\n",
+        )
         logger.info("[Planner] relationship evolution distilled (%d chars)", len(body))
     except Exception as exc:  # noqa: BLE001
         logger.warning("[Planner] evolution distillation skipped: %s", exc)
@@ -934,8 +956,14 @@ def register_daily_planner(
     scheduler: AsyncIOScheduler,
     provider: LLMProvider,
 ) -> None:
-    """Register the daily planner cron job (runs at 00:01 local time)."""
-    trigger = CronTrigger(hour=0, minute=1)
+    """Register the daily planner cron job (runs at 00:01 persona local time)."""
+    tz_arg = None
+    try:
+        from zoneinfo import ZoneInfo
+        tz_arg = ZoneInfo(timectx.bot_timezone())
+    except Exception:
+        tz_arg = None
+    trigger = CronTrigger(hour=0, minute=1, timezone=tz_arg)
     scheduler.add_job(
         generate_daily_plan,
         trigger=trigger,
@@ -943,5 +971,5 @@ def register_daily_planner(
         args=[provider],
         replace_existing=True,
     )
-    tz_label = scheduler.timezone if hasattr(scheduler, 'timezone') else "default"
+    tz_label = getattr(trigger, "timezone", None) or getattr(scheduler, "timezone", "default")
     logger.info("[Planner] Daily planner registered (runs at 00:01 %s).", tz_label)

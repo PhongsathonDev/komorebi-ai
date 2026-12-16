@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from .. import config
+from ..core import proactive_state as _pstate
+from ..core import timectx
 from ..core.image_gen import take_selfie
 from ..core.image_gen.selfie import is_enabled
 
@@ -46,7 +49,7 @@ class SelfieScheduler:
     ) -> None:
         self._tg = telegram_bot
         self._line = line_bot
-        self._scheduler = scheduler or AsyncIOScheduler(timezone="UTC")
+        self._scheduler = scheduler or AsyncIOScheduler(timezone=timectx.bot_timezone())
         self._owned_scheduler = scheduler is None
         self._sent_today = 0
         self._last_date: str | None = None
@@ -60,7 +63,9 @@ class SelfieScheduler:
             if isinstance(t, str) and ":" in t:
                 hh, _, mm = t.partition(":")
                 if hh.isdigit() and mm.isdigit():
-                    cleaned.append(f"{int(hh):02d}:{int(mm):02d}")
+                    h_val, m_val = int(hh), int(mm)
+                    if 0 <= h_val <= 23 and 0 <= m_val <= 59:
+                        cleaned.append(f"{h_val:02d}:{m_val:02d}")
         return cleaned or DEFAULT_SCHEDULE
 
     def unregister(self) -> int:
@@ -78,12 +83,19 @@ class SelfieScheduler:
             logger.info("[SelfieScheduler] disabled (no Seedream key or selfie.enabled=false)")
             return 0
 
+        tz_arg = None
+        try:
+            from zoneinfo import ZoneInfo
+            tz_arg = ZoneInfo(timectx.bot_timezone())
+        except Exception:
+            tz_arg = None
+
         times = self._read_schedule()
         for slot in times:
             hh, mm = slot.split(":")
             self._scheduler.add_job(
                 self._fire,
-                trigger=CronTrigger(hour=int(hh), minute=int(mm)),
+                trigger=CronTrigger(hour=int(hh), minute=int(mm), timezone=tz_arg),
                 id=f"selfie_{slot}",
                 replace_existing=True,
             )
@@ -106,29 +118,36 @@ class SelfieScheduler:
 
     # ── Firing ──────────────────────────────────────────────────────────
 
-    def _daily_cap_reached(self) -> bool:
-        from datetime import datetime
-        today = datetime.now().strftime("%Y-%m-%d")
+    def _daily_cap_reached(self, now: datetime | None = None) -> bool:
+        cur = now or timectx.now_in_bot_tz()
+        today = cur.strftime("%Y-%m-%d")
         if self._last_date != today:
             self._last_date = today
             self._sent_today = 0
         cap = config.get_int("selfie", "maxDaily", default=len(DEFAULT_SCHEDULE))
         return self._sent_today >= cap
 
-    async def _fire(self) -> None:
+    async def _fire(self, now: datetime | None = None) -> None:
         if not config.get_bool("selfie", "enabled", default=True):
             return
-        if self._daily_cap_reached():
+        cur = now or timectx.now_in_bot_tz()
+        if self._daily_cap_reached(now=cur):
             logger.info("[SelfieScheduler] daily cap reached, skipping")
             return
 
+        from .proactive import (
+            ProactiveCandidate,
+            evaluate_hard_gates,
+            get_proactive_chat_id,
+            get_proactive_line_user_id,
+        )
+
         tg_chat_id = 0
         if self._tg is not None:
-            tg_chat_id = config.get_int("selfie", "chatId") or config.get_int("proactive", "chatId")
+            tg_chat_id = config.get_int("selfie", "chatId") or get_proactive_chat_id() or 0
 
         line_user_id: str | None = None
         if self._line is not None and self._line.quota.can_push(1):
-            from .proactive import get_proactive_line_user_id
             line_user_id = (
                 config.get_str("selfie", "lineUserId", default="").strip()
                 or get_proactive_line_user_id()
@@ -138,13 +157,69 @@ class SelfieScheduler:
             logger.warning("[SelfieScheduler] no deliverable Telegram or LINE target, skipping")
             return
 
+        # Enforce Unified Proactive Hard Gates per deliverable channel
+        avail = "free"
+        try:
+            from ..core import life_sim as _life_sim
+            avail = str(_life_sim.get_current_activity(cur).get("availability") or "free")
+        except Exception:
+            avail = "free"
+
+        quiet_range = (
+            config.get_int("proactive", "quietStart", default=0),
+            config.get_int("proactive", "quietEnd", default=8),
+        )
+        max_daily = config.get_int("proactive", "maxDaily", default=6)
+        presence = _pstate.get_presence_store()
+
+        def _gate_ok(session_id: str) -> bool:
+            focus_quiet = False
+            try:
+                from ..core.co_experience import CoExperienceStore
+                focus_quiet = CoExperienceStore().is_quiet_focus_active(session_id, now=cur)
+            except Exception:
+                focus_quiet = False
+            cand = ProactiveCandidate(
+                id=f"selfie:{cur.strftime('%H:%M')}",
+                source="scheduled_selfie",
+                topic="scheduled selfie",
+                prompt_hint="daily selfie",
+                priority=45,
+                allow_when_busy=False,
+            )
+            ok, reason = evaluate_hard_gates(
+                cand,
+                session_id=session_id,
+                now=cur,
+                quiet_range=quiet_range,
+                max_daily=max_daily,
+                companion_availability=avail,
+                can_deliver=True,
+                enabled=True,
+                presence=presence,
+                focus_quiet_active=focus_quiet,
+            )
+            if not ok:
+                logger.debug("[SelfieScheduler] Hard gate blocked %s (%s)", session_id, reason)
+            return ok
+
+        tg_sid = f"telegram:{tg_chat_id}" if tg_chat_id else ""
+        line_sid = f"line:{line_user_id}" if line_user_id else ""
+        if tg_chat_id and not _gate_ok(tg_sid):
+            tg_chat_id = 0
+        if line_user_id and not _gate_ok(line_sid):
+            line_user_id = None
+
+        if not tg_chat_id and not line_user_id:
+            return
+
         model = config.get_str("selfie", "model", default="") or None
 
         loop = asyncio.get_running_loop()
         try:
             result = await loop.run_in_executor(
                 None,
-                lambda: take_selfie(model=model),
+                lambda: take_selfie(model=model, now=cur),
             )
         except Exception as exc:
             logger.exception("[SelfieScheduler] generation failed: %s", exc)
@@ -155,6 +230,7 @@ class SelfieScheduler:
             try:
                 await self._tg.send_photo(tg_chat_id, result.path, caption=result.caption())
                 sent_any = True
+                _pstate.record_sent(tg_sid, now=cur)
                 logger.info(
                     "[SelfieScheduler] sent selfie #%d to Telegram chat %d (%s)",
                     self._sent_today + 1, tg_chat_id, result.path,
@@ -164,9 +240,12 @@ class SelfieScheduler:
 
         if self._line is not None and line_user_id:
             try:
-                ok = await self._line.send_photo(line_user_id, result.path, caption=result.caption())
+                raw_cap = result.caption()
+                cap = raw_cap if (raw_cap and self._line.quota.can_push(2)) else ""
+                ok = await self._line.send_photo(line_user_id, result.path, caption=cap)
                 if ok:
                     sent_any = True
+                    _pstate.record_sent(line_sid, now=cur)
                     logger.info(
                         "[SelfieScheduler] sent selfie #%d to LINE user %s (%s)",
                         self._sent_today + 1, line_user_id, result.path,

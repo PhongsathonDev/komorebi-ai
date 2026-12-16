@@ -31,6 +31,7 @@ import uuid
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime, timedelta
 
+from . import timectx
 from .jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -43,13 +44,20 @@ def _store_path() -> str:
                         "personal_dates.json")
 
 
+def _bot_naive_now(now: datetime | None = None) -> datetime:
+    dt = now or timectx.now_in_bot_tz()
+    if dt.tzinfo is not None:
+        return dt.replace(tzinfo=None)
+    return dt
+
+
 @dataclass
 class PersonalDate:
     id: str
     date: str            # "YYYY-MM-DD"; recurring entries match on MM-DD yearly
     label: str           # "their birthday", "面试(新公司)"
     recurring: bool = False
-    created: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+    created: str = field(default_factory=lambda: _bot_naive_now().isoformat(timespec="seconds"))
     check_in_after: str = ""
     checked_in_at: str = ""
     kind: str = "date"   # "date" | "appointment" | "health" | "ephemeral"
@@ -205,9 +213,7 @@ class PersonalDates:
         window_hours: float = 48.0,
     ) -> list[PersonalDate]:
         """Return unchecked follow-ups whose ``check_in_after`` is due within *window_hours*."""
-        cur = (now or datetime.now())
-        if cur.tzinfo is not None:
-            cur = cur.replace(tzinfo=None)
+        cur = _bot_naive_now(now)
         max_age = timedelta(hours=max(1.0, float(window_hours)))
         due: list[tuple[datetime, PersonalDate]] = []
         for it in self._load():
@@ -223,9 +229,7 @@ class PersonalDates:
 
     def mark_checked_in(self, date_id: str, now: datetime | None = None) -> bool:
         """Mark a follow-up entry as checked in so it won't re-fire."""
-        cur = (now or datetime.now())
-        if cur.tzinfo is not None:
-            cur = cur.replace(tzinfo=None)
+        cur = _bot_naive_now(now)
         with _DATES_LOCK:
             items = self._load()
             for it in items:
@@ -260,7 +264,7 @@ class PersonalDates:
         non-leap years). One-off entries only match their exact date and are
         dropped from consideration once past.
         """
-        today = today or date.today()
+        today = today or timectx.now_in_bot_tz().date()
         out: list[tuple[int, PersonalDate]] = []
         for it in self._load():
             if not include_ephemeral and (
