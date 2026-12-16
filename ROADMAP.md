@@ -12,31 +12,31 @@
 
 เป้าหมาย: ให้ระบบคุยภาษาไทยได้เป็นธรรมชาติตั้งแต่ตัวเลือกตั้งค่า Prompt ภายใน จังหวะการพิมพ์ ปฏิทินเทศกาล ไปจนถึงระบบความปลอดภัย
 
-- [ ] **1.1 เพิ่มตัวเลือกภาษาไทย (`th`) ใน Onboarding, Companion และ Identity Localization**
+- [x] **1.1 เพิ่มตัวเลือกภาษาไทย (`th`) ใน Onboarding, Companion และ Identity Localization**
   * เพิ่ม `"th"` (ภาษาไทย) ใน `_LANGUAGES` และชื่อเริ่มต้นภาษาไทยใน `_TEXT_DEFAULTS_BY_LANG`
   * เพิ่มการรองรับการแปล/สร้างเอกสารตัวตน (`SOUL.md`, `persona.md`, `PROFILE.md`) สำหรับภาษาไทย
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/onboard.py`, `herandhim/companion.py`, `herandhim/core/localize.py`
 
-- [ ] **1.2 อัปเกรดระบบภาษาภายใน Core & Scheduler ให้รองรับภาษาไทยแบบ Native**
+- [x] **1.2 อัปเกรดระบบภาษาภายใน Core & Scheduler ให้รองรับภาษาไทยแบบ Native**
   * อัปเกรด `herandhim/core/lang.py` จากเดิมที่แยกแค่ `is_chinese()` vs English ให้รองรับ `is_thai()` / multi-language dispatch
   * เพิ่ม Prompt ภาษาไทยสำหรับระบบทักก่อน (`proactive.py`), ระบบความปรารถนา/สิ่งที่อยากทำด้วยกัน (`wishlist.py`) และเหตุการณ์สำคัญ (`milestones.py`) เพื่อไม่ให้ Prompt อังกฤษ/จีนดึงสำนวนภาษาไทยให้แข็ง
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/core/lang.py`, `herandhim/scheduler/proactive.py`, `herandhim/core/memory/milestones.py`, `herandhim/scheduler/wishlist.py`
 
-- [ ] **1.3 ปรับบุคลิกและสำนวนแฟนภาษาไทยธรรมชาติ**
+- [x] **1.3 ปรับบุคลิกและสำนวนแฟนภาษาไทยธรรมชาติ**
   * สร้างเทมเพลต/ตัวอย่างสำนวนแชทภาษาไทยจริง (พิมพ์สั้นเป็นฟองๆ เว้นวรรค/คำลงท้ายธรรมชาติ ไม่แปลตรงตัวจากภาษาอังกฤษหรือจีน)
   * รองรับการเลือกสรรพนามไทยที่เข้ากับความสัมพันธ์ (เช่น เค้า–เธอ, พี่–หนู, เรา–เธอ ฯลฯ) ในแนว Boyfriend / Girlfriend
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/onboard.py`, `herandhim/templates/soul/SOUL.md`, `herandhim/templates/persona/girlfriend.md`, `herandhim/templates/persona/boyfriend.md`
 
-- [ ] **1.4 อัปเดต Humanize & Emoji Reaction สำหรับภาษาไทย**
+- [x] **1.4 อัปเดต Humanize & Emoji Reaction สำหรับภาษาไทย**
   * เพิ่มคีย์เวิร์ดภาษาไทยใน `pick_reaction()` เช่น `555`, `ฮ่าๆ`, `คิดถึง`, `รัก`, `เหนื่อย`, `เศร้า`, `เย้`, `ผ่านแล้ว` เพื่อกดรีแอคชันอีโมจิได้ตรงจังหวะ
   * เพิ่มสำนวนบอกระยะเวลาที่หายไปใน `humanize_gap()` เป็นภาษาไทย (เช่น `"ประมาณ 3 ชั่วโมง"`)
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/core/humanize.py`
 
-- [ ] **1.5 เพิ่มปฏิทินวันหยุดและเทศกาลไทย**
+- [x] **1.5 เพิ่มปฏิทินวันหยุดและเทศกาลไทย**
   * เพิ่มชุดข้อมูลวันสำคัญไทย `TH.json` (ปีใหม่, สงกรานต์, ลอยกระทง, วาเลนไทน์, วันแม่, วันพ่อ ฯลฯ) ให้บอททักหรือชวนคุยตามเทศกาลไทยได้จริง
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/core/culture.py` และไฟล์ข้อมูลวันหยุด `TH.json`
 
-- [ ] **1.6 เพิ่ม Safety & Crisis Protocol ภาษาไทย**
+- [x] **1.6 เพิ่ม Safety & Crisis Protocol ภาษาไทย**
   * เพิ่มคีย์เวิร์ดตรวจจับภาวะวิกฤตทางอารมณ์ภาษาไทยใน `herandhim/core/safety.py`
   * เพิ่มเบอร์สายด่วนความช่วยเหลือในไทย (**สายด่วนสุขภาพจิต 1323** และ **สมาคมสะมาริตันส์แห่งประเทศไทย 02-113-6789**) และแปล `first_contact_notice` เป็นภาษาไทย
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/core/safety.py`
