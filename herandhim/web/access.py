@@ -42,8 +42,10 @@ WS_CLOSE_BAD_ORIGIN = 4403
 # Reachable without a token: the shell that hosts the token prompt, and the
 # endpoints the prompt itself needs.  Everything else under /api and /ws is
 # gated when a token is configured.
-_PUBLIC_EXACT = {"/", "/healthz", "/api/access/status", "/api/access/unlock", "/api/access/lock"}
-_PUBLIC_PREFIXES = ("/static/",)
+# /webhook/line uses HMAC-SHA256 X-Line-Signature verification; /media/line/ uses
+# high-entropy ephemeral tokens (LINE requires direct HTTPS fetches without Bearer).
+_PUBLIC_EXACT = {"/", "/healthz", "/api/access/status", "/api/access/unlock", "/api/access/lock", "/webhook/line"}
+_PUBLIC_PREFIXES = ("/static/", "/media/line/")
 
 
 class WebAuthError(RuntimeError):

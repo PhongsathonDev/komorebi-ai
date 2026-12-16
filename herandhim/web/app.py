@@ -18,9 +18,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .. import config
@@ -127,6 +127,8 @@ def create_app(
     app.add_api_route("/api/access/lock", access_lock, methods=["POST"])
     app.add_api_route("/api/user/telegram", _api_user_telegram_get, methods=["GET"])
     app.add_api_route("/api/user/telegram", _api_user_telegram_save, methods=["POST"])
+    app.add_api_route("/webhook/line", _webhook_line, methods=["POST"])
+    app.add_api_route("/media/line/{token}", _serve_line_media, methods=["GET"])
     app.add_api_route("/api/setup/options", _api_setup_options, methods=["GET"])
     app.add_api_route("/api/setup/companion", _api_setup_companion_get, methods=["GET"])
     app.add_api_route("/api/setup/companion", _api_setup_companion_save, methods=["POST"])
@@ -292,6 +294,83 @@ async def _api_user_telegram_save(request: Request):
         "ok": True, "hasToken": bool(token),
         "hotStatus": hot_status, "note": note,
     })
+
+
+# ── LINE webhook & media serving ──────────────────────────────────────────────
+
+
+def _get_active_line_bot():
+    """Return the active LineBot instance, if one is running."""
+    if _fastapi_app is not None:
+        bot = getattr(_fastapi_app.state, "line_bot", None)
+        if bot is not None:
+            return bot
+    for bot in _active_bots:
+        if "line" in type(bot).__name__.lower():
+            return bot
+    return None
+
+
+def _log_webhook_task_done(task: asyncio.Task) -> None:
+    try:
+        exc = task.exception()
+    except asyncio.CancelledError:
+        return
+    if exc is not None:
+        logger.exception("[LINE] Background webhook processing failed", exc_info=exc)
+
+
+async def _webhook_line(request: Request):
+    """Receive signed LINE Messaging API webhook events (POST /webhook/line)."""
+    from ..channels.line_bot import verify_signature
+
+    line_bot = _get_active_line_bot()
+    secret_fn = getattr(config, "line_channel_secret", None)
+    configured_secret = (
+        secret_fn() if callable(secret_fn)
+        else config.get_str("channels", "line", "channelSecret", env="LINE_CHANNEL_SECRET")
+    )
+    channel_secret = (getattr(line_bot, "channel_secret", "") if line_bot else "") or configured_secret
+
+    if not channel_secret:
+        return JSONResponse({"ok": False, "error": "LINE channel not configured"}, status_code=503)
+
+    body = await request.body()
+    signature = request.headers.get("x-line-signature")
+    if not verify_signature(body, signature, channel_secret):
+        return JSONResponse({"ok": False, "error": "Invalid signature"}, status_code=403)
+
+    try:
+        payload = json.loads(body.decode("utf-8")) if body else {}
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+
+    if not isinstance(payload, dict) or not payload.get("events"):
+        return JSONResponse({"ok": True})
+
+    if line_bot is None:
+        logger.warning("[LINE] Webhook verified, but LineBot is not running (provider or token missing)")
+        return JSONResponse({"ok": True, "queued": False})
+
+    task = asyncio.create_task(line_bot.handle_webhook_payload(payload))
+    task.add_done_callback(_log_webhook_task_done)
+    return JSONResponse({"ok": True})
+
+
+async def _serve_line_media(token: str):
+    """Serve temporary registered LINE image/audio media by random token."""
+    from ..channels.line_bot import get_media_store
+
+    item = get_media_store().get(token)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Media not found or expired")
+    payload, media_type = item
+    headers = {"Cache-Control": "private, max-age=300"}
+    if isinstance(payload, Path):
+        if not payload.is_file():
+            raise HTTPException(status_code=404, detail="Media file not found")
+        return FileResponse(payload, media_type=media_type, headers=headers)
+    return Response(content=payload, media_type=media_type, headers=headers)
 
 
 
