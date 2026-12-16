@@ -47,29 +47,29 @@
 
 เป้าหมาย: ย้าย/เพิ่มช่องทางคุยหลักมาบน LINE ที่คนไทยใช้ทุกวัน รองรับทั้งแชท รูปภาพ เซลฟี่ เสียง และข้อความทักก่อน
 
-- [ ] **2.1 สร้าง LINE Channel Adapter และ Webhook Endpoint**
+- [x] **2.1 สร้าง LINE Channel Adapter และ Webhook Endpoint**
   * สร้าง `herandhim/channels/line_bot.py` เชื่อมต่อ LINE Messaging API
   * เพิ่ม endpoint `POST /webhook/line` ใน `herandhim/web/app.py` พร้อมตรวจสอบลายเซ็น `X-Line-Signature`
   * ผูก Session ID รูปแบบ `line:{user_id}` เข้ากับ `SessionManager`
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/channels/line_bot.py`, `herandhim/web/app.py`
 
-- [ ] **2.2 รองรับข้อความหลายรูปแบบบน LINE (Text, Image, Voice, Sticker)**
+- [x] **2.2 รองรับข้อความหลายรูปแบบบน LINE (Text, Image, Voice, Sticker)**
   * **Text:** ส่งข้อความตอบกลับเป็นหลายฟองแบบ humanize โดยใช้ Reply API (และ Push API เมื่อจำเป็น)
   * **Image:** ดาวน์โหลดรูปที่ผู้ใช้ส่งเข้า Vision เพื่อดูและตอบกลับ + ส่งรูป Selfie กลับผ่าน public HTTPS URL
   * **Voice:** รับข้อความเสียงจาก LINE ส่งเข้า STT ถอดความ + ส่งเสียงตอบกลับ (Audio message)
   * **Sticker:** อ่านความหมาย/บริบทเบื้องต้นของสติกเกอร์ที่ส่งมาแล้วตอบกลับให้เข้ากับอารมณ์แชท
 
-- [ ] **2.3 เชื่อม LINE เข้ากับ Proactive Scheduler & Daily Selfie**
+- [x] **2.3 เชื่อม LINE เข้ากับ Proactive Scheduler & Daily Selfie**
   * รองรับการส่งข้อความทักก่อน (Proactive) และรูป Selfie ประจำวันไปยัง LINE user
   * เพิ่มตัวคุมโควต้า **LINE Push Message** เพื่อประหยัดจำนวนข้อความรายเดือน (เหมาะกับแพ็กเกจฟรีของ LINE OA)
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/server.py`, `herandhim/scheduler/proactive.py`, `herandhim/scheduler/selfie_task.py`
 
-- [ ] **2.4 เพิ่มการตั้งค่า LINE ใน Config, Onboarding และ Web Dashboard**
+- [x] **2.4 เพิ่มการตั้งค่า LINE ใน Config, Onboarding และ Web Dashboard**
   * เพิ่มการตั้งค่า `Channel Secret`, `Channel Access Token`, `Allowed User IDs` ในระบบ config และหน้าตั้งค่าบนเว็บ
   * เพิ่มคู่มือเชื่อมต่อ HTTPS Webhook สำหรับการรันบนเครื่องตัวเอง (เช่น Cloudflare Tunnel หรือ ngrok)
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/config.py`, `herandhim/web/app.py`, `herandhim/web/static/index.html`
 
-- [ ] **2.5 เขียน Unit Tests สำหรับ LINE Channel**
+- [x] **2.5 เขียน Unit Tests สำหรับ LINE Channel**
   * ทดสอบการตรวจ Signature, การ parse webhook events (text/image/voice/sticker), การคุมโควต้า Push Message และการแมป Session ID
   * ไฟล์ที่เกี่ยวข้อง: `tests/test_line_bot.py`
 
