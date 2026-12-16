@@ -199,12 +199,19 @@ class MilestoneManager:
             return False, ""
 
         is_cn = _lang.is_chinese()
+        is_th = _lang.is_thai()
         if days in (1, 7, 30, 100, 365, 730, 1095):
             if is_cn:
                 labels = {1: "认识1天", 7: "认识1周", 30: "认识1个月",
                           100: "认识100天", 365: "认识1周年",
                           730: "认识2周年", 1095: "认识3周年"}
                 return True, labels.get(days, f"认识{days}天")
+            if is_th:
+                labels_th = {1: "รู้จักกัน 1 วัน", 7: "รู้จักกัน 1 สัปดาห์",
+                             30: "ครบรอบ 1 เดือน", 100: "รู้จักกัน 100 วัน",
+                             365: "ครบรอบ 1 ปี", 730: "ครบรอบ 2 ปี",
+                             1095: "ครบรอบ 3 ปี"}
+                return True, labels_th.get(days, f"รู้จักกัน {days} วัน")
             labels_en = {1: "1 day together", 7: "1 week together",
                          30: "1 month together", 100: "100 days together",
                          365: "1-year anniversary", 730: "2-year anniversary",
@@ -216,6 +223,8 @@ class MilestoneManager:
             years = days // 365
             if is_cn:
                 return True, f"认识{years}周年纪念日"
+            if is_th:
+                return True, f"ครบรอบ {years} ปี"
             return True, f"{years}-year anniversary"
 
         return False, ""
@@ -225,17 +234,32 @@ class MilestoneManager:
         from .. import lang as _lang
         days = self._days_since_first()
         is_cn = _lang.is_chinese()
+        is_th = _lang.is_thai()
         if days is None:
-            return "正在认识中..." if is_cn else "Still getting to know each other…"
+            if is_cn:
+                return "正在认识中..."
+            if is_th:
+                return "เพิ่งเริ่มรู้จักกัน..."
+            return "Still getting to know each other…"
         if days == 0:
-            return "初次见面" if is_cn else "Just met"
+            if is_cn:
+                return "初次见面"
+            if is_th:
+                return "เพิ่งเจอกันวันนี้"
+            return "Just met"
         if days < 30:
-            return f"{days} 天" if is_cn else f"{days} days"
+            if is_cn:
+                return f"{days} 天"
+            if is_th:
+                return f"{days} วัน"
+            return f"{days} days"
         if days < 365:
             months = days // 30
             remaining = days % 30
             if is_cn:
                 return f"{months} 个月 {remaining} 天"
+            if is_th:
+                return f"{months} เดือน {remaining} วัน"
             unit_m = "month" if months == 1 else "months"
             unit_d = "day" if remaining == 1 else "days"
             return f"{months} {unit_m} {remaining} {unit_d}"
@@ -244,6 +268,8 @@ class MilestoneManager:
         months = remaining // 30
         if is_cn:
             return f"{years} 年 {months} 个月"
+        if is_th:
+            return f"{years} ปี {months} เดือน"
         unit_y = "year" if years == 1 else "years"
         unit_m = "month" if months == 1 else "months"
         return f"{years} {unit_y} {months} {unit_m}"

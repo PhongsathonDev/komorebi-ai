@@ -34,4 +34,9 @@ def is_chinese() -> bool:
     return chat_lang().startswith("zh")
 
 
-__all__ = ["chat_lang", "is_chinese"]
+def is_thai() -> bool:
+    """True when the persona is configured for Thai."""
+    return chat_lang().startswith("th")
+
+
+__all__ = ["chat_lang", "is_chinese", "is_thai"]

@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 _WEEKDAYS_ZH = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 _WEEKDAYS_EN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+_WEEKDAYS_TH = ["วันจันทร์", "วันอังคาร", "วันพุธ", "วันพฤหัส", "วันศุกร์", "วันเสาร์", "วันอาทิตย์"]
 
 _TIME_HINTS: dict[str, str] = {
     "early_morning": "你刚起床还有点迷糊",
@@ -67,6 +68,18 @@ _TIME_HINTS_EN: dict[str, str] = {
     "night":         "very late, you're heading to bed soon",
 }
 
+_TIME_HINTS_TH: dict[str, str] = {
+    "early_morning": "เพิ่งตื่นนอน ยังงัวเงียอยู่นิดหน่อย",
+    "morning":       "ตื่นแล้ว กำลังดื่มกาแฟหรือเตรียมตัวเริ่มงาน",
+    "late_morning":  "สายๆ แล้ว กำลังทำงานหรือวาดรูปอยู่",
+    "noon":          "ใกล้เที่ยง ได้เวลาพักกินข้าวแล้ว",
+    "afternoon":     "ช่วงบ่ายแล้ว กำลังทำงานไปอู้งานไป หรือจิบเครื่องดื่มแก้เบื่อ",
+    "late_afternoon":"ใกล้เย็นแล้ว งานวันนี้ใกล้จะเสร็จ",
+    "evening":       "ช่วงค่ำแล้ว กำลังพักผ่อนชิลๆ อยู่บ้าน",
+    "late_evening":  "ดึกแล้ว ยังนอนไม่หลับหรือยังเล่นมือถืออยู่",
+    "night":         "ดึกมากแล้ว กำลังจะเข้านอน",
+}
+
 # ── Soul Mate: sentiment-aware prompt templates ──────────────────────────────
 
 _SENTIMENT_PROMPTS: dict[str, str] = {
@@ -83,6 +96,14 @@ _SENTIMENT_PROMPTS_EN: dict[str, str] = {
     "neutral":      "Casual everyday check-in.",
     "long_silence":"It's been a while since you've talked. Send something short and warm.",
     "unfinished":   "Last time you were talking about {topic} and it didn't wrap up — bring it up naturally.",
+}
+
+_SENTIMENT_PROMPTS_TH: dict[str, str] = {
+    "negative":     "วันนี้อีกฝ่ายดูไม่ค่อยโอเคหรืออารมณ์ไม่ค่อยดี ทักไปเป็นห่วงเบาๆ อบอุ่น ไม่ต้องคาดคั้น แค่ให้รู้ว่าอยู่ข้างๆ นะ",
+    "positive":     "วันนี้อีกฝ่ายดูอารมณ์ดี ทักไปชวนคุยเรื่องสนุกๆ หรือถามว่าวันนี้มีเรื่องอะไรดีๆ เหรอ",
+    "neutral":      "ทักไปคุยเล่นเรื่อยเปื่อยตามประสาแฟน",
+    "long_silence": "ไม่ได้คุยกันนานแล้ว ส่งข้อความสั้นๆ อบอุ่นๆ ไปอ้อนหรือถามไถ่สักหน่อย",
+    "unfinished":   "ครั้งก่อนคุยเรื่อง {topic} ค้างไว้ ลองหยิบมาชวนคุยต่อแบบเป็นธรรมชาติ",
 }
 
 
@@ -130,6 +151,18 @@ _ENRICHMENTS_EN = [
     "Check in on how they're feeling physically or how work's going — let yourself be a little needy.",
     "Vent a little about a small mood or annoyance of YOUR own (nothing to do with them) — like a partner would, so it goes both ways.",
     "Ask their opinion or advice on one specific thing — you genuinely want to hear what they think.",
+]
+
+_ENRICHMENTS_TH = [
+    "เช็คสภาพอากาศในเมืองที่อยู่ตอนนี้ ถ้ามีอะไรน่าทัก (เช่น ฝนตก อากาศเย็น หรือแดดร้อนมาก) ก็ชวนคุยแบบเป็นธรรมชาติ",
+    "ดูตารางเวลาวันนี้ของตัวเอง ถ้าช่วงนี้กำลังจะทำอะไรหรือเพิ่งทำอะไรเสร็จก็เล่าให้ฟังหน่อย",
+    "ใช้ `recall` ดูว่าช่วงนี้อีกฝ่ายเพิ่งเล่าอะไรไว้ ถ้ามีเรื่องน่าติดตามต่อ (เช่น งาน โปรเจกต์ แผนที่วางไว้ หรือความรู้สึก) ลองถามอัปเดตดู",
+    "นึกถึงหนัง ซีรีส์ เพลง อนิเมะ หรือหนังสือที่ช่วงนี้กำลังอิน แล้วลองป้ายยาหรือชวนอีกฝ่ายคุย",
+    "ลองหาข่าวเบาๆ หรือเทรนด์น่าสนใจช่วงนี้ แล้วเอามาเล่าหรือแซวเล่นด้วยภาษาของตัวเอง",
+    "แชร์โมเมนต์เล็กๆ ในวันนี้ของตัวเอง เช่น งานที่ทำอยู่ น้องสัตว์เลี้ยง ของกินอร่อยๆ หรือท้องฟ้าสวยๆ ที่เพิ่งเจอ",
+    "ทักถามไถ่เรื่องสุขภาพ ความเหนื่อยล้า หรือถามว่ากินข้าวหรือยัง แบบอ้อนๆ นิดนึง",
+    "บ่นหรือระบายเรื่องเล็กๆ น้อยๆ ของตัวเองให้ฟังบ้าง (ที่ไม่เกี่ยวกับอีกฝ่าย) เหมือนแฟนคุยกันจริงๆ ให้ความสัมพันธ์มีทั้งสองฝั่ง",
+    "ลองถามความเห็นหรือขอคำแนะนำจากอีกฝ่ายเรื่องใดเรื่องหนึ่งแบบจริงจังนิดๆ อยากรู้ว่าเค้าคิดยังไง",
 ]
 
 # ── Soul Mate: sentiment gating threshold ────────────────────────────────────
@@ -215,6 +248,14 @@ def _build_wish_prompt(wish_text: str, now: datetime) -> str:
             f"主动跟对方提一下，看看现在要不要做、什么时候做、或者有没有什么想法。\n"
             f"不要直接复述「你之前说过」，自然地把这事带起来，像是你也想到了一样。"
         )
+    if _lang.is_thai():
+        weekday = _WEEKDAYS_TH[now.weekday()]
+        return (
+            f"ตอนนี้เป็น{weekday} เวลา {time_str}\n"
+            f"ก่อนหน้านี้อีกฝ่ายเคยบ่นว่าอยากทำสิ่งนี้: \"{wish_text}\"\n"
+            "ลองทักไปชวนคุยถึงเรื่องนี้แบบเป็นธรรมชาติ ถามดูว่าอยากทำเมื่อไหร่ หรือตอนนี้ยังอยากทำอยู่ไหม\n"
+            "ห้ามพูดทื่อๆ ว่า \"เธอเคยบอกไว้ว่า...\" ให้เนียนๆ เหมือนจู่ๆ ก็นึกขึ้นมาได้เหมือนกัน"
+        )
     weekday = _WEEKDAYS_EN[now.weekday()]
     return (
         f"It's {weekday} {time_str}.\n"
@@ -243,15 +284,26 @@ def _build_prompt(
     time_str = now.strftime("%H:%M")
     slot = _time_slot(now.hour)
     is_cn = _lang.is_chinese()
+    is_th = _lang.is_thai()
 
     # Pick 0–2 random enrichments so each message feels different
-    enrichments_pool = _ENRICHMENTS if is_cn else _ENRICHMENTS_EN
+    if is_cn:
+        enrichments_pool = _ENRICHMENTS
+    elif is_th:
+        enrichments_pool = _ENRICHMENTS_TH
+    else:
+        enrichments_pool = _ENRICHMENTS_EN
     k = random.choices([0, 1, 2], weights=[3, 5, 2], k=1)[0]
     extras = random.sample(enrichments_pool, k=min(k, len(enrichments_pool)))
     extra_block = "\n".join(extras)
 
     # ── Soul Mate: sentiment-aware prompt section ──────────────────────────────
-    sentiment_table = _SENTIMENT_PROMPTS if is_cn else _SENTIMENT_PROMPTS_EN
+    if is_cn:
+        sentiment_table = _SENTIMENT_PROMPTS
+    elif is_th:
+        sentiment_table = _SENTIMENT_PROMPTS_TH
+    else:
+        sentiment_table = _SENTIMENT_PROMPTS_EN
     sentiment_instruction = ""
     if sentiment_context:
         sentiment = sentiment_context.get("sentiment", "neutral")
@@ -270,6 +322,8 @@ def _build_prompt(
         if has_unfinished and topics:
             if is_cn:
                 sentiment_instruction += f"\n对方可能还在想上次聊的{topics[0]}。"
+            elif is_th:
+                sentiment_instruction += f"\nอีกฝ่ายอาจจะยังคิดถึงเรื่อง {topics[0]} ที่คุยกันค้างไว้ครั้งก่อนอยู่"
             else:
                 sentiment_instruction += (
                     f"\nThey might still be thinking about the {topics[0]} you "
@@ -288,29 +342,46 @@ def _build_prompt(
         except Exception:
             thread = ""
     if thread:
-        sentiment_instruction += (
-            f"\n你还记着最近这件事 —— {thread}。如果自然的话，就具体问问它"
-            "（提到那件事本身，而不只是话题），要是对方当时不开心，先关心一句。"
-            if is_cn else
-            f"\nA recent thread you remember — {thread}. If it fits naturally, "
-            "follow up on THIS specifically (reference the actual thing, not "
-            "just the topic); if they seemed upset about it, lead with care."
-        )
+        if is_cn:
+            sentiment_instruction += (
+                f"\n你还记着最近这件事 —— {thread}。如果自然的话，就具体问问它"
+                "（提到那件事本身，而不只是话题），要是对方当时不开心，先关心一句。"
+            )
+        elif is_th:
+            sentiment_instruction += (
+                f"\nเธอยังจำเรื่องล่าสุดนี้ได้ —— {thread} ถ้าจังหวะเป็นธรรมชาติ ลองถามเจาะจงถึงเรื่องนี้เลย "
+                "(เอ่ยถึงตัวเหตุการณ์นั้นตรงๆ ไม่ใช่แค่หัวข้อกว้างๆ) ถ้าตอนนั้นอีกฝ่ายดูไม่สบายใจ ให้ทักปลอบหรือแสดงความเป็นห่วงก่อน"
+            )
+        else:
+            sentiment_instruction += (
+                f"\nA recent thread you remember — {thread}. If it fits naturally, "
+                "follow up on THIS specifically (reference the actual thing, not "
+                "just the topic); if they seemed upset about it, lead with care."
+            )
 
     # ── Their day comes first ──────────────────────────────────────────────
     date_hits = _todays_personal_dates()
     if date_hits:
         labels = "；".join(h.label for h in date_hits[:2])
-        sentiment_instruction = (
-            f"最重要的一件事：今天是 {labels}。这条消息就该是关于这件事的，"
-            "用你自己的口吻（生日要真心实意地庆祝一下；面试/考试就好好加油）。"
-            "别写成普通的问候。\n" + sentiment_instruction
-            if is_cn else
-            f"IMPORTANT — today is: {labels}. Your message should be about THIS, "
-            "in your own voice (a birthday gets a real, personal celebration "
-            "from a partner; an interview or exam gets a warm good-luck). Skip "
-            "generic check-in content.\n" + sentiment_instruction
-        )
+        if is_cn:
+            sentiment_instruction = (
+                f"最重要的一件事：今天是 {labels}。这条消息就该是关于这件事的，"
+                "用你自己的口吻（生日要真心实意地庆祝一下；面试/考试就好好加油）。"
+                "别写成普通的问候。\n" + sentiment_instruction
+            )
+        elif is_th:
+            sentiment_instruction = (
+                f"สำคัญมาก — วันนี้คือ: {labels} ข้อความนี้ควรพูดถึงเรื่องนี้เป็นหลัก "
+                "ในสไตล์ของเธอเอง (ถ้าเป็นวันเกิดให้ร่วมยินดีแบบอบอุ่นเป็นกันเอง ถ้าเป็นวันสัมภาษณ์หรือสอบให้ส่งกำลังใจให้เต็มที่) "
+                "ไม่ต้องทักทายทั่วไปแบบเดิมๆ\n" + sentiment_instruction
+            )
+        else:
+            sentiment_instruction = (
+                f"IMPORTANT — today is: {labels}. Your message should be about THIS, "
+                "in your own voice (a birthday gets a real, personal celebration "
+                "from a partner; an interview or exam gets a warm good-luck). Skip "
+                "generic check-in content.\n" + sentiment_instruction
+            )
 
     if is_cn:
         weekday = _WEEKDAYS_ZH[now.weekday()]
@@ -329,6 +400,32 @@ def _build_prompt(
         )
         return "\n".join(parts)
 
+    if is_th:
+        weekday = _WEEKDAYS_TH[now.weekday()]
+        hint = _TIME_HINTS_TH[slot]
+        parts = [
+            f"ตอนนี้เป็น{weekday} เวลา {time_str} — {hint}",
+            "เธออยากทักแชทหาแฟนก่อนเพื่อชวนคุย",
+        ]
+        if sentiment_instruction:
+            parts.append(sentiment_instruction)
+        if extra_block:
+            parts.append(extra_block)
+        parts.append(
+            "พิมพ์ให้เหมือนแชท LINE/แชทจริงกับแฟน: ย่อหน้าละประมาณ 15–80 ตัวอักษร "
+            "สูงสุด 2–3 ย่อหน้า เว้นบรรทัดคั่นระหว่างฟอง "
+            "ส่งเฉพาะเนื้อหาข้อความเลย ห้ามใส่คำนำ คำอธิบาย หรือเครื่องหมายคำพูด"
+        )
+        return "\n".join(parts)
+
+    if _lang.is_thai():
+        weekday = _WEEKDAYS_TH[now.weekday()]
+        return (
+            f"ตอนนี้เป็น{weekday} เวลา {time_str}\n"
+            f"ก่อนหน้านี้อีกฝ่ายเคยบ่นว่าอยากทำสิ่งนี้: \"{wish_text}\"\n"
+            "ลองทักไปชวนคุยถึงเรื่องนี้แบบเป็นธรรมชาติ ถามดูว่าอยากทำเมื่อไหร่ หรือตอนนี้ยังอยากทำอยู่ไหม\n"
+            "ห้ามพูดทื่อๆ ว่า \"เธอเคยบอกไว้ว่า...\" ให้เนียนๆ เหมือนจู่ๆ ก็นึกขึ้นมาได้เหมือนกัน"
+        )
     weekday = _WEEKDAYS_EN[now.weekday()]
     hint = _TIME_HINTS_EN[slot]
     parts = [
