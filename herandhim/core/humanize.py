@@ -121,13 +121,17 @@ def pick_reaction(has_image: bool, text: str) -> str | None:
     t = (text or "").lower()
     if has_image and random.random() < 0.85:
         return random.choice(_REACT_PHOTO)
-    if any(k in t for k in ("哈哈", "笑死", "😂", "🤣", "lmao", "lol", "haha")):
+    if any(k in t for k in ("哈哈", "笑死", "😂", "🤣", "lmao", "lol", "haha",
+                          "555", "ฮ่า", "ขำ", "ตลก", "ก๊าก")):
         return random.choice(_REACT_FUNNY) if random.random() < 0.5 else None
-    if any(k in t for k in ("想你", "爱你", "miss you", "love you", "爱死")):
+    if any(k in t for k in ("想你", "爱你", "miss you", "love you", "爱死",
+                          "คิดถึง", "รักนะ", "รักเธอ", "รักพี่", "รักหนู", "จุ๊บ")):
         return random.choice(_REACT_LOVE) if random.random() < 0.6 else None
-    if any(k in t for k in ("难过", "哭了", "累死", "崩溃", "😭", "sad", "awful", "terrible")):
+    if any(k in t for k in ("难过", "哭了", "累死", "崩溃", "😭", "sad", "awful", "terrible",
+                          "เหนื่อย", "เศร้า", "ร้องไห้", "ไม่ไหว", "ท้อ", "เหงา", "แย่")):
         return random.choice(_REACT_SAD) if random.random() < 0.5 else None
-    if any(k in t for k in ("通过了", "成功", "拿到", "offer", "升职", "过了", "passed", "got the job", "nailed")):
+    if any(k in t for k in ("通过了", "成功", "拿到", "offer", "升职", "过了", "passed", "got the job", "nailed",
+                          "เย้", "ผ่านแล้ว", "ได้งาน", "สำเร็จ", "เก่งมาก", "สอบผ่าน")):
         return random.choice(_REACT_WIN) if random.random() < 0.7 else None
     return None
 
@@ -152,14 +156,19 @@ async def maybe_react(bot, chat_id, message_id, has_image: bool, text: str) -> N
 
 
 def humanize_gap(mins: float) -> str:
+    try:
+        from . import lang as _lang
+        is_th = _lang.is_thai()
+    except Exception:
+        is_th = False
     if mins < 60:
-        return f"about {int(mins)} minutes"
+        return f"ประมาณ {int(mins)} นาที" if is_th else f"about {int(mins)} minutes"
     hrs = mins / 60.0
     if hrs < 24:
         n = int(round(hrs))
-        return f"about {n} hour{'s' if n != 1 else ''}"
+        return f"ประมาณ {n} ชั่วโมง" if is_th else f"about {n} hour{'s' if n != 1 else ''}"
     days = int(round(hrs / 24.0))
-    return f"about {days} day{'s' if days != 1 else ''}"
+    return f"ประมาณ {days} วัน" if is_th else f"about {days} day{'s' if days != 1 else ''}"
 
 
 def open_thread(agent) -> str:
