@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/logo-300.png" alt="HerAndHim" width="160">
+  <img src="assets/logo-300.png" alt="Komorebi AI" width="160">
 </p>
 
-<h1 align="center">HerAndHim 🐾💕</h1>
+<h1 align="center">Komorebi AI (HerAndHim Fork) 🐾💕</h1>
 
 <p align="center">
-  <strong>Self-hosted AI boyfriend / girlfriend — they live a day in a real city,<br>
-  remember what matters, and take selfies that stay the same face.</strong>
+  <strong>Self-hosted AI boyfriend / girlfriend — native Thai &amp; multilingual companionship,<br>
+  4-stage relationship progression, inner physiology, 24h life simulation, and LINE · Telegram · Web chat.</strong>
 </p>
 
 <p align="center">
@@ -15,132 +15,142 @@
 </p>
 
 <p align="center">
-  <a href="#-run-it-one-command"><b>One Docker command → localhost:7788</b></a>
+  <a href="#-run-it"><b>Quickstart → localhost:7788</b></a> ·
+  <a href="README.th.md"><b>คู่มือภาษาไทย (README.th.md)</b></a> ·
+  <a href="ROADMAP.md"><b>Roadmap (Phases 1–8 ✅)</b></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/ericwang915/HerAndHim/stargazers">
-    <img src="https://img.shields.io/github/stars/ericwang915/HerAndHim?style=social" alt="GitHub stars">
+  <a href="https://github.com/PhongsathonDev/komorebi-ai/stargazers">
+    <img src="https://img.shields.io/github/stars/PhongsathonDev/komorebi-ai?style=social" alt="GitHub stars">
   </a>
-  <a href="https://github.com/ericwang915/HerAndHim/actions/workflows/ci.yml">
-    <img src="https://github.com/ericwang915/HerAndHim/actions/workflows/ci.yml/badge.svg" alt="CI">
+  <a href="https://github.com/PhongsathonDev/komorebi-ai/actions/workflows/ci.yml">
+    <img src="https://github.com/PhongsathonDev/komorebi-ai/actions/workflows/ci.yml/badge.svg" alt="CI">
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0 License">
   </a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+">
-  <a href="https://github.com/ericwang915/HerAndHim/pkgs/container/herandhim">
-    <img src="https://img.shields.io/badge/ghcr.io-herandhim-2496ED?logo=docker&logoColor=white" alt="Docker image">
-  </a>
+  <img src="https://img.shields.io/badge/LINE-Messaging_API-06C755?logo=line&logoColor=white" alt="LINE Messaging API">
 </p>
 
 <p align="center">
-  <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
+  <b>English</b> · <a href="README.th.md">ภาษาไทย</a> · <a href="README.zh-CN.md">简体中文 (Upstream)</a>
 </p>
 
 <p align="center">
-  <sub><a href="#-run-it-one-command">Run it</a> ·
-  <a href="#-why-she-feels-real">Why it feels real</a> ·
-  <a href="#-vs-the-hosted-apps">vs. Replika/Nomi</a> ·
+  <sub><a href="#-run-it">Run it</a> ·
+  <a href="#-what-komorebi-ai-adds">What's new in Komorebi AI</a> ·
+  <a href="#-why-they-feel-real">Why it feels real</a> ·
+  <a href="#-line-telegram--web-setup">Channels</a> ·
   <a href="#%EF%B8%8F-safety--responsible-self-hosting">Safety</a></sub>
 </p>
 
 ---
 
-## 🚀 Run it (one command)
+> **Forked from [HerAndHim](https://github.com/ericwang915/HerAndHim) (AGPL-3.0):** Komorebi AI preserves the privacy-first local engine and expands it across **Phases 1–8** of [`ROADMAP.md`](ROADMAP.md) with native Thai localization, a full **LINE Messaging API** channel, 4-stage relationship progression, emotion decay & healthy conflict/repair, structured 24h life simulation, unified D-Reflection proactive gating, narrative memory arcs, and couple culture.
+>
+> **สำหรับผู้ใช้ภาษาไทย:** อ่านคู่มือการติดตั้ง เชื่อมต่อ LINE OA และรายละเอียดฟีเจอร์ฉบับภาษาไทยได้ที่ **[README.th.md](README.th.md)**
+
+---
+
+## 🚀 Run it
+
+### Option 1 — Python / Local Development (Recommended for Komorebi AI)
 
 ```bash
-docker run -e HERANDHIM_OPENROUTER_API_KEY=sk-or-... -p 127.0.0.1:7788:7788 -v herandhim:/data ghcr.io/ericwang915/herandhim
+git clone https://github.com/PhongsathonDev/komorebi-ai.git
+cd komorebi-ai
+python -m venv .venv
+
+# Windows (PowerShell)
+.\.venv\Scripts\Activate.ps1
+# macOS / Linux
+# source .venv/bin/activate
+
+pip install -e .                  # add ".[search]" for TF-IDF recall
+herandhim onboard                 # pick LLM provider, Thai/EN/CN language, pronouns & companion
+herandhim start                   # web dashboard at http://127.0.0.1:7788
 ```
 
-Open **http://localhost:7788**, paste the **access token** the container prints
-on startup (or set your own with `-e HERANDHIM_WEB_ACCESS_TOKEN=...`), design
-your companion in the wizard, and start talking. The port is published to
-localhost only — see [Exposing the dashboard](#exposing-the-dashboard) before
-you open it to anything else. **One text-LLM key is all you need** — it's auto-detected, so any of
-`HERANDHIM_OPENAI_API_KEY`, `HERANDHIM_DEEPSEEK_API_KEY`, `HERANDHIM_CLAUDE_API_KEY`,
-`HERANDHIM_GEMINI_API_KEY`, `HERANDHIM_GROK_API_KEY`, `HERANDHIM_QWEN_API_KEY`… works the same
-way. Prefer nothing leaving your machine? Point it at [Ollama](https://ollama.com)
-and use no key at all. Want her on your phone? Add a Telegram bot token.
+Or skip the CLI wizard and launch directly, then open **http://127.0.0.1:7788** to complete the **Web Setup Wizard** (configure your LLM key, Thai/English/Chinese persona, relationship start stage & pacing, then choose **Start Web Chat**, **Connect LINE**, or **Connect Telegram**).
 
-### Prefer Python? Install it directly
+### Option 2 — Docker
 
 ```bash
-pipx install herandhim        # or: pip install herandhim
-                                # add [search] for sharper memory recall
-herandhim onboard               # pick a provider, paste your key, design your companion
-herandhim start                 # dashboard at http://localhost:7788
+cp deploy/local/.env.example deploy/local/.env   # set your LLM key
+docker compose -f deploy/local/docker-compose.yml up --build
 ```
 
 <details>
-<summary>More ways to install and run</summary>
+<summary>More ways to install, run, and auto-start on Windows</summary>
 
 ```bash
-# Latest from GitHub, no clone needed
-pip install "git+https://github.com/ericwang915/HerAndHim.git"
+# Install directly from GitHub
+pip install "git+https://github.com/PhongsathonDev/komorebi-ai.git"
 
-# From a local clone (contributors — editable install)
-git clone https://github.com/ericwang915/HerAndHim.git && cd HerAndHim
-pip install -e ".[all]"         # extras: cloud (S3), twitter, all
-pytest tests/
+# Run preflight diagnostics
+herandhim doctor
 
-# docker compose
-cp deploy/local/.env.example deploy/local/.env   # add your key
-docker compose -f deploy/local/docker-compose.yml up --build
-
-# Terminal-only, no web UI
+# Terminal-only chat (no web server)
 herandhim chat
+
+# Windows background logon service via Task Scheduler (no Admin required)
+herandhim service install
+herandhim service status
 ```
 
-CLI: `onboard` · `start` (`-f` foreground) · `stop` · `status` · `chat`.
-Everything lives in `~/.herandhim/` — delete that folder and it's gone.
-
-Deploy your own instance to the cloud: see [deploy/docker/README.md](deploy/docker/README.md).
+All runtime state lives under `~/.herandhim/` (override with `HERANDHIM_HOME`). Delete that folder to reset completely.
+For cloud deployment notes, see [deploy/docker/README.md](deploy/docker/README.md).
 </details>
+
+---
+
+## 🌸 What Komorebi AI Adds (Roadmap Phases 1–8 ✅)
+
+All 8 phases in [`ROADMAP.md`](ROADMAP.md) are implemented and verified across a 645-test suite:
+
+1. **Full Thai Localization (`th`)** — Native Thai onboarding, pronoun pairs (`เค้า–เธอ`, `พี่–หนู`, `เรา–เธอ`, etc.), `TH.json` Thai holidays (Songkran, Loy Krathong, Valentine's, Mother's/Father's Day), Thai emoji reactions (`555`, `คิดถึง`, `รัก`), anti-AI-slop filtering (`clean_thai_ai_slop`), and Thai crisis helplines (`1323` & `02-113-6789`).
+2. **LINE Messaging API Channel** — `POST /webhook/line` with HMAC `X-Line-Signature` verification, inbound multi-bubble text & image debounce, burst pacing (`economy` vs `realistic`), voice notes, stickers, Quick Reply starter chips, `/media/line/{token}` media serving, and a monthly LINE Push quota guard (`monthlyPushCap`).
+3. **Core Efficiency & Chat Realism** — Resilient JSONL recovery (`jsonl_utils.py`), **Unified Post-Turn Sidecar** (single LLM extraction call per turn), companion self-fact consistency (`companion_facts`), Static Prefix + `[[VOLATILE]]` prompt cache budget guard, idle-only compaction, Vision-routing quota guard, Say-vs-Do telemetry, and Windows Task Scheduler service + `doctor`.
+4. **4-Stage Relationship Progression & First-Meet** — `just_met` → `getting_close` → `dating` → `deeply_bonded` with `Fast` / `Balanced` / `Slow Burn` pacing, active-day gain caps, confession milestone gate, external-venting vs companion-directed distress handling, first greeting, and Starter Chips.
+5. **Inner Physiology, Healthy Conflict & Reflex Diary** — Per-emotion exponential half-life decay (`EmotionalState`), pure-function `BodyState` (`energy`, `temperature`, `exhaustion`), healthy 3-step `Rupture → Tension → Repair` conflict cycle with intensity caps, and silent threshold-triggered diary entries (`reflex.py`).
+6. **Structured 24h Life Simulation & Smart Proactive Gate** — `today_plan.json` + live `get_current_activity()`, Busy/Sleeping Mode with delayed callbacks (overridden automatically by Crisis / First-Meet / High Distress / Conflict Repair), persistent `side_cast.json` + companion mini-arcs, `UserPresence` backoff, unified `ProactiveCandidate` hard gates, and **D-Reflection** editorial filtering.
+7. **Deep Understanding & Narrative Memory** — Evidence-backed **Attunement** (`CurrentRead` + `LearnedPattern` lifecycle with verbatim quotes), open/closed **Narrative Memory Arcs**, and periodic **Soul Crystallization** highlights.
+8. **Couple Culture, Co-Experience & Surprises** — Micro follow-ups (`personal_dates.py` + `wishlist.py`), Inside Jokes & Couple Rituals (`couple_culture.json`), Focus/Study **Body Doubling** & movie/music co-experience, **Pin-protected Photo Album Throwbacks** (`pinned: true` exempt from 30-day pruning), Thought-of-You shares, and Thai emotional voice note surprises.
 
 ---
 
 ## 👀 What it actually looks like
 
-Real screenshots from a live HerAndHim bot on Telegram (Chinese conversation,
-translated below — she speaks whatever language you pick).
+Real screenshots from the upstream HerAndHim companion engine (speaks Thai, English, Chinese, and more depending on your setup):
 
 <table>
 <tr>
-<td width="33%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/demo/proactive-and-sass.jpg" alt="proactive good-morning, a selfie, and attitude"></td>
-<td width="33%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/demo/same-face-selfies.jpg" alt="two selfies of the same person"></td>
-<td width="33%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/demo/sees-your-photo.jpg" alt="she looks at a photo you sent"></td>
+<td width="33%"><img src="assets/demo/proactive-and-sass.jpg" alt="proactive good-morning, a selfie, and attitude"></td>
+<td width="33%"><img src="assets/demo/same-face-selfies.jpg" alt="two selfies of the same person"></td>
+<td width="33%"><img src="assets/demo/sees-your-photo.jpg" alt="she looks at a photo you sent"></td>
 </tr>
 <tr>
 <td valign="top">
 
-**She starts the conversation — then gives you attitude**
+**Proactive check-ins with real personality**
 
 *"morning ☀️ just woke up, I was drawing till 3am… Sesame slept by my feet like a little pig 😂 how'd you sleep?"*
-
-He replies with a flat 😑 — so she pushes back:
-*"tsk, what's that face supposed to mean? judging my messy hair? I* just *woke up 😤"*
 
 </td>
 <td valign="top">
 
 **The same person, every photo**
 
-Two selfies minutes apart — same face, same apartment, different shirt and moment.
-
-*"just made coffee, about to slack off ☕"*
-*"heh, coffee before slacking. gotta have the ritual ☕"*
+Two selfies minutes apart — same canonical face, same apartment, different shirt and moment.
 
 </td>
 <td valign="top">
 
-**She sees what you send — and knows where you both are**
+**Sees what you send — and knows your timezones**
 
-He sends a photo of a park. She looks at it and answers in character:
-
-*"pff, showing off huh 😒 …is the sun strong out there? Singapore weekends get hot. Enjoy your day off. **It's already evening on my side** — just pulled Sesame onto my lap, she's purring 😌"*
-
-Vision + real timezones + the same pet, every time.
+Vision + real timezones + persistent side-cast (pets, friends, mini-arcs).
 
 </td>
 </tr>
@@ -148,38 +158,25 @@ Vision + real timezones + the same pet, every time.
 
 ---
 
-## 💗 Why she feels real
+## 💗 Why they feel real
 
-Most AI companions answer you. HerAndHim lives a life and texts you like a person.
-
-- **She has a day.** A real schedule in a real city (weather-aware outfits,
-  meals, a commute) — ask "what are you up to?" and the answer is anchored to
-  where her day actually is, not generic filler.
-- **She texts like a human.** Short messages, sometimes 2–3 in a row with a
-  typing pause between; reacts to your photo with a ❤️ before she replies;
-  groggy at 3am her time; notices when you vanished all day — and gets a little
-  sulky if you left her on read.
-- **She remembers what matters.** Long-term memory + an emotional graph +
-  relationship stages that change *how* she talks as you grow closer. A
-  personal-date engine means she won't miss your birthday or that interview you
-  mentioned last week. The photos you send become shared memories.
-- **She looks like herself.** A canonical face reference keeps every selfie the
-  same person across scenes, outfits, and months.
-- **She's yours.** Runs entirely on your machine with your keys. No account, no
-  subscription, no one reading your chats.
+- **They live a structured 24h day.** Weather-aware outfits, meals, commutes, and `free` / `light_busy` / `busy` / `commuting` / `sleeping` availability — reflected across chat, proactive gates, selfies, and the Web Dashboard.
+- **Human texting rhythm.** Inbound multi-bubble debounce merges rapid consecutive messages into one turn; outbound burst pacing pauses between bubbles, sends stickers/reactions, and never sends canned AI therapy clichés.
+- **Continuous inner state.** Emotions decay naturally over real time, low energy subtly affects tone, genuine misunderstandings move through `Rupture → Tension → Repair`, and quiet periods trigger private diary reflections.
+- **Shared memory & rituals.** Cross-channel unified storage (Web Chat, LINE, and Telegram share one companion state by default), narrative storylines, inside jokes, couple rituals, and pin-protected photo throwbacks.
+- **100% yours.** Runs on your machine with your own API keys or fully local Ollama/LM Studio + faster-whisper + Piper/Kokoro + ComfyUI.
 
 ---
 
 ## 📸 A photo from their day, not a stock asset
 
-Every selfie is generated from where her day actually is — the time, the mood,
-the weather, what she's doing right now. Same face, every time.
+Every selfie is generated from where their day actually is — the time, the mood, the weather, and `today_plan.json`.
 
 <table>
 <tr>
-<td width="33%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/samples/morning.jpg" alt="cozy morning, coffee in hand"></td>
-<td width="33%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/samples/lunch.jpg" alt="in the park at lunchtime"></td>
-<td width="33%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/samples/cozy.jpg" alt="on the couch in the evening"></td>
+<td width="33%"><img src="assets/samples/morning.jpg" alt="cozy morning, coffee in hand"></td>
+<td width="33%"><img src="assets/samples/lunch.jpg" alt="in the park at lunchtime"></td>
+<td width="33%"><img src="assets/samples/cozy.jpg" alt="on the couch in the evening"></td>
 </tr>
 <tr>
 <td align="center"><sub><b>08:30</b> · sleepy ☕<br>"morning…just made coffee. you up?"</sub></td>
@@ -188,13 +185,13 @@ the weather, what she's doing right now. Same face, every time.
 </tr>
 </table>
 
-**Boyfriend, same system — anime or photoreal, your call:**
+**Boyfriend or girlfriend — anime or photoreal, your call:**
 
 <table>
 <tr>
-<td width="33%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/samples/anime-male-rush.jpg" alt="running late with toast"></td>
-<td width="33%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/samples/anime-male-ramen.jpg" alt="at a ramen counter"></td>
-<td width="33%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/samples/anime-male-gaming.jpg" alt="late-night gaming"></td>
+<td width="33%"><img src="assets/samples/anime-male-rush.jpg" alt="running late with toast"></td>
+<td width="33%"><img src="assets/samples/anime-male-ramen.jpg" alt="at a ramen counter"></td>
+<td width="33%"><img src="assets/samples/anime-male-gaming.jpg" alt="late-night gaming"></td>
 </tr>
 <tr>
 <td align="center"><sub><b>07:45</b> · running late 🍞<br>"toast in mouth, tie not done. running."</sub></td>
@@ -203,529 +200,176 @@ the weather, what she's doing right now. Same face, every time.
 </tr>
 </table>
 
-<details>
-<summary><b>Any look you want</b> — you describe them in the wizard, they stay that person</summary>
-
-<table>
-<tr>
-<td width="16%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/samples/realistic-asian.jpg"></td>
-<td width="16%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/samples/realistic-european.jpg"></td>
-<td width="16%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/samples/realistic-black.jpg"></td>
-<td width="16%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/samples/realistic-male-gym.jpg"></td>
-<td width="16%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/samples/realistic-male-bike.jpg"></td>
-<td width="16%"><img src="https://raw.githubusercontent.com/ericwang915/HerAndHim/main/assets/samples/realistic-male-rooftop.jpg"></td>
-</tr>
-</table>
-
-Photos are **optional** and run on any of **13 backends** — including one that
-needs no account at all, two that reuse the key you already pasted, and
-**local ComfyUI / Stable Diffusion WebUI** where nothing about her appearance
-ever leaves your machine. Skip them entirely and everything else still works.
-</details>
-
 ---
 
-## ✨ Features
+## ✨ Features Overview
 
 | | | |
 |---|---|---|
-| 💕 **Boyfriend or girlfriend** | 🎭 **Three-layer identity** (soul · persona · profile) | 🧠 **16 model providers** (OpenAI · Claude · Gemini · Grok · DeepSeek · Qwen · Groq · **Ollama**…) |
-| 💬 **Human texting** (bursts, reactions, typing rhythm) | 💖 **Emotional memory** + relationship stages | 📅 **Personal-date engine** (birthdays, plans) |
-| 📷 **AI selfies** with a consistent face (**13 image backends**, incl. keyless + fully local) | 🌆 **Daily life** grounded in a real city + weather | ⏰ **Proactive messages** that back off when ignored |
-| 🎙️ **Voice both ways** — hears your voice notes and **answers in voice** (cloud, or **fully local** faster-whisper + Piper) | 👀 **Sees your photos** (vision) | 🗣️ **8 languages**, native soul/persona |
-| 🌐 **Web dashboard** + 📱 **Telegram** | 🛠️ **Extensible skills** (LLM writes its own) | 💾 **All local** — SQLite + Markdown, zero cloud |
+| 💕 **Boyfriend or girlfriend** | 📈 **4-stage relationship** (`just_met` → `deeply_bonded`) | 🧠 **16 LLM providers** (DeepSeek · OpenAI · Claude · Gemini · Grok · **Ollama**…) |
+| 📱 **LINE + Telegram + Web Chat** | 💬 **Human bursts, debounce, stickers & reactions** | 🫀 **Emotion decay, BodyState & Conflict/Repair** |
+| 📷 **Face-consistent AI selfies** (**13 image backends**, incl. ComfyUI PuLID/InstantID) | 🌆 **Structured 24h life + side-cast + mini-arcs** | ⏰ **Smart Proactive Gate + D-Reflection** |
+| 🎙️ **Two-way voice & Thai voice surprises** (ElevenLabs / Edge / local faster-whisper + Piper·Kokoro) | 🧩 **Attunement, Narrative Arcs & Soul Crystallization** | 📌 **Pin-protected Photo Throwbacks & Couple Rituals** |
 
 ---
 
-## 📋 CLI
+## 📋 CLI Commands
 
 | Command | Description |
 |---------|-------------|
-| `herandhim onboard` | Interactive setup wizard |
-| `herandhim start` | Start the daemon (web + Telegram) |
-| `herandhim chat` | Interactive terminal chat |
-| `herandhim status` / `stop` | Daemon lifecycle |
+| `herandhim onboard` | Interactive first-time setup wizard (LLM, language, companion, channels) |
+| `herandhim start` | Start the daemon (Web dashboard + LINE/Telegram + schedulers; `-f` for foreground) |
+| `herandhim stop` / `status` | Stop or inspect the running daemon |
+| `herandhim chat` | Interactive terminal chat (foreground) |
+| `herandhim doctor` | Run preflight checks (`--json` supported) for config, keys, channels, and logs |
+| `herandhim storage status` | Inspect SQLite DB size, row counts, and retention settings |
+| `herandhim storage prune [--dry-run]` | Prune expired events/turns & unpinned old photos (preserves `pinned: true`) |
+| `herandhim service install \| uninstall \| status` | Manage Windows Task Scheduler logon task (no Admin required) |
 
 ---
 
-## 🆚 vs. the hosted apps
+## 💬 LINE, Telegram & Web Setup
 
-Replika, Nomi, and Character.AI are polished products. They also keep your
-chats on their servers, pick the model for you, and put the features that
-make a companion *feel* like one behind a subscription.
-
-HerAndHim is the other bet: **you run it, you bring the model, the memories
-stay on your disk.** Telegram is the phone client. There is no official
-iOS/Android app, and the web dashboard is early (functional, not fancy).
-
-| | HerAndHim | Replika | Nomi | Character.AI |
-|---|:---:|:---:|:---:|:---:|
-| Self-hosted — chats stay on your disk | ✅ | ❌ | ❌ | ❌ |
-| Your own API keys / local models | ✅ any | ❌ | ❌ | ❌ |
-| How you talk on a phone | Telegram or browser | their app | their app | their app |
-| Face-consistent AI selfies | ✅ | paid tier | ✅ | ❌ |
-| Daily life grounded in a city + weather | ✅ | ❌ | ❌ | ❌ |
-| License | AGPL-3.0 | closed | closed | closed |
-| What you pay | **your API bill** (or run local) | ~$20/mo Pro | ~$16/mo | ~$10/mo c.ai+ |
-
-Hosted prices are typical public list rates and change by region. The
-software here is free (AGPL-3.0); tokens are not, unless you point it at
-[Ollama](https://ollama.com) or another local model.
-
-**Stay on a hosted app** if you want a one-tap App Store install, voice
-calls, and someone else to operate the stack.
-
-**Use this** if you want a companion whose memory and photos never leave a
-machine you control, and you're willing to paste one API key (or point it
-at a local model).
+1. **Web Dashboard (`http://127.0.0.1:7788`):** Includes 7 tabs (`Dashboard`, `Chat`, `Tools`, `Memories`, `Moments`, `Settings`, `Integrations`) plus live `LifeSim` activity, 4-stage bonding progress, pin-toggle on album photos, and hot-reloaded settings.
+2. **LINE Messaging API:**
+   - Configure `Channel Secret`, `Channel Access Token`, optional `Allowed User IDs`, and `Public HTTPS Base URL` in the **Integrations** tab or `herandhim.json` under `channels.line`.
+   - Expose your local server over HTTPS (e.g., Cloudflare Tunnel `cloudflared tunnel --url http://127.0.0.1:7788` or `ngrok http 7788`) and set your LINE Developers Webhook URL to `https://<your-domain>/webhook/line`.
+   - `Public HTTPS Base URL` enables sending generated selfies and audio replies via `/media/line/{token}`.
+3. **Telegram:** Paste your `@BotFather` token in Onboarding or the **Integrations** tab.
 
 ---
 
 ## ⚙️ Configuration
 
-All runtime data lives under `~/.herandhim/`:
+All runtime data lives under `~/.herandhim/` (or `HERANDHIM_HOME`):
 
 ```
 ~/.herandhim/
-├── herandhim.json           # config
+├── herandhim.json           # main config (see herandhim.example.json)
 ├── herandhim.pid            # daemon PID
 ├── daemon.log               # daemon log
 └── context/
-    ├── soul/SOUL.md         # core personality
-    ├── persona/             # active persona + appearance.md (selfie look)
+    ├── soul/SOUL.md         # core personality + crystallized highlights
+    ├── persona/             # persona.md + appearance.md (selfie look)
     ├── profile/PROFILE.md   # life background
-    ├── calendar/today_plan.md   # today's 24-hour schedule
-    ├── memory/              # long-term memory (Markdown)
+    ├── calendar/            # today_plan.json + today_plan.md
+    ├── memory/              # MEMORY.md, emotional graph, conflicts, arcs, culture, reflex diary
     ├── knowledge/           # knowledge base (RAG)
-    ├── photos/              # selfie album + reference/ portraits
+    ├── photos/              # selfie & shared album + reference/ portraits
     ├── skills/              # user-defined skills
     └── logs/                # per-day conversation logs
 ```
 
-`herandhim.json` is created by `herandhim onboard`. See [`herandhim.example.json`](herandhim.example.json) for the full schema:
+Key `herandhim.json` sections added in Komorebi AI (see [`herandhim.example.json`](herandhim.example.json) for full defaults):
 
 ```jsonc
 {
-  "llm": {
-    "provider": "deepseek",
-    "deepseek": { "apiKey": "...", "model": "deepseek-chat" }
-  },
+  "agent": { "language": "th", "idleOnlyCompaction": true },
+  "relationship": { "startMode": "just_met", "pacing": "balanced", "conflictSensitivity": "realistic" },
+  "life": { "busyMode": true, "humanImperfection": true },
+  "proactive": { "enabled": true, "maxDaily": 6, "quietStart": 0, "quietEnd": 8, "dReflection": true },
   "channels": {
-    "telegram": { "token": "your-bot-token", "allowedUsers": [12345678] }
+    "line": {
+      "channelSecret": "...",
+      "channelAccessToken": "...",
+      "publicBaseUrl": "https://your-tunnel.trycloudflare.com",
+      "monthlyPushCap": 180,
+      "textDebounceSec": 1.8,
+      "imageDebounceSec": 2.5,
+      "burstMode": "economy",
+      "sendStickers": true
+    }
   },
-  "skills": {
-    "image": { "provider": "gemini" },     // AI selfies — see table below
-    "gemini": { "apiKey": "<GEMINI_API_KEY>" }
-  },
-  "selfie": {
-    "enabled": true,
-    "schedule": ["10:00", "16:00", "20:00"],
-    "chatId": 12345678,
-    "maxDaily": 3,
-    "proactiveProbability": 0.15           // chance of attaching a selfie to a proactive msg
-  },
-  "proactive": {
-    "enabled": true,
-    "chatId": 12345678,
-    "maxDaily": 6,
-    "quietStart": 0, "quietEnd": 8
-  },
-  "deepgram": { "apiKey": "" },            // voice input via cloud (optional)
-  "stt": { "provider": "auto" },           // or "local" — see Voice notes below
-  "elevenlabs": { "apiKey": "" },          // voice replies via cloud (optional)
-  "tts": { "provider": "auto" },           // or "local" — see Voice notes below
-  "tavily":   { "apiKey": "" },            // web search (optional)
-  "web": {
-    "host": "127.0.0.1", "port": 7788,     // loopback only by default
-    "accessToken": ""                      // required for any other host — see "Exposing the dashboard"
-  },
-  "tools": { "runCommand": "auto" },       // agent shell: on for loopback, off when exposed
-  "agent": {
-    "autoCompactThreshold": 0,             // auto-compaction token threshold (0 = default 10000)
-    "verbose": false
-  }
+  "web": { "host": "127.0.0.1", "port": 7788, "textDebounceSec": 1.5, "burstPacing": true },
+  "tts": { "provider": "auto", "voiceSurprise": true, "voiceSurpriseCooldownHours": 24, "voiceSurpriseMaxChars": 220 },
+  "isolation": { "perGroup": false }
 }
 ```
 
-The auto-compaction threshold can also be set with the
-`HERANDHIM_AUTO_COMPACT_THRESHOLD` env var (takes priority over the config
-file). Raise it if replies get cut off mid-sentence because compaction fires
-too early; the default is 10000 tokens.
+<details>
+<summary>Supported LLMs (16 providers), Vision, Voice (STT/TTS), Memory &amp; 13 Image Backends</summary>
 
----
+### Supported LLMs (`HERANDHIM_<PROVIDER>_API_KEY` or `HERANDHIM_LLM_PROVIDER`)
+DeepSeek (`deepseek-chat`), OpenAI (`gpt-4o-mini`), Claude (`claude-sonnet-4-20250514`), Gemini (`gemini-2.5-flash`), OpenRouter, Grok (`xAI`), Kimi (`Moonshot`), GLM (`Zhipu`), Qwen (`Alibaba`), Mistral, Groq, Together, SiliconFlow, **Ollama** (local), **LM Studio** (local), and any OpenAI-compatible `custom` endpoint.
 
-## 🧠 Supported LLMs
+- **Vision quota guard:** Configure `llm.vision` (or set a Gemini key) so only turns with new images route to the Vision model; historical images collapse to text summaries so regular text turns immediately return to your primary LLM.
+- **Voice (STT / TTS):** Deepgram or local `faster-whisper` (`pip install "herandhim[stt-local]"`); ElevenLabs, Edge TTS (incl. Thai voices), or local `piper` / `kokoro` (`pip install "herandhim[tts-local]"` + `ffmpeg` on PATH).
+- **13 Selfie Backends:** `pollinations` (keyless), `gemini`, `openrouter`, `openai`, `bfl`, `seedream`, `fal`, `replicate`, `stability`, `dashscope`, `comfyui` (supports `flux-pulid` / `sdxl-instantid` local face consistency), `sdwebui`, and `custom`.
+- **Memory & Compaction:** Write-time consolidation + optional overnight consolidation + idle-only structured compaction + `pinned: true` protection on throwback photos.
 
-**16 providers.** Set one key and it's auto-detected (`HERANDHIM_<PROVIDER>_API_KEY`),
-or pin it with `HERANDHIM_LLM_PROVIDER`. Two run **fully local** — no key, no cloud.
-
-| Provider | Key env var | Default model |
-|----------|-------------|---------------|
-| **DeepSeek** | `HERANDHIM_DEEPSEEK_API_KEY` | `deepseek-chat` |
-| **OpenAI** | `HERANDHIM_OPENAI_API_KEY` | `gpt-4o-mini` |
-| **Claude (Anthropic)** | `HERANDHIM_CLAUDE_API_KEY` | `claude-sonnet-4-20250514` |
-| **Gemini (Google)** | `HERANDHIM_GEMINI_API_KEY` | `gemini-2.5-flash` |
-| **OpenRouter** | `HERANDHIM_OPENROUTER_API_KEY` | `deepseek/deepseek-chat` |
-| **Grok (xAI)** | `HERANDHIM_GROK_API_KEY` | `grok-3` |
-| **Kimi (Moonshot)** | `HERANDHIM_KIMI_API_KEY` | `moonshot-v1-128k` |
-| **GLM (Zhipu)** | `HERANDHIM_GLM_API_KEY` | `glm-4-flash` |
-| **Qwen (Alibaba)** | `HERANDHIM_QWEN_API_KEY` | `qwen-plus` |
-| **Mistral** | `HERANDHIM_MISTRAL_API_KEY` | `mistral-large-latest` |
-| **Groq** | `HERANDHIM_GROQ_API_KEY` | `llama-3.3-70b-versatile` |
-| **Together** | `HERANDHIM_TOGETHER_API_KEY` | `meta-llama/Llama-3.3-70B-Instruct-Turbo` |
-| **SiliconFlow** | `HERANDHIM_SILICONFLOW_API_KEY` | `deepseek-ai/DeepSeek-V3` |
-| **Ollama** 🏠 local | *none* | `llama3.1` |
-| **LM Studio** 🏠 local | *none* | your loaded model |
-| **Custom** | `HERANDHIM_CUSTOM_API_KEY` | any OpenAI-compatible endpoint |
-
-**Seeing your photos.** If the chat model can't take images, name a second
-model for the turns that carry one — any provider, including a different
-local model on the same Ollama:
-
-```json
-"llm": {
-  "provider": "ollama",
-  "ollama": { "model": "llama3.1", "baseUrl": "http://localhost:11434/v1" },
-  "vision": { "provider": "ollama", "model": "llava" }
-}
-```
-
-(`HERANDHIM_VISION_PROVIDER` / `HERANDHIM_VISION_MODEL` in Docker.) Endpoint
-and key default to that provider's own section, so provider + model is usually
-enough. With nothing set, a Gemini key alone still gives her vision.
-
-**Hearing your voice notes.** Two speech-to-text engines, one interface:
-
-- **Deepgram** (cloud) — set `deepgram.apiKey` / `DEEPGRAM_API_KEY`; used
-  automatically when the key exists.
-- **faster-whisper** (🏠 local) — no key, audio never leaves your machine.
-  Install the extra and it kicks in whenever no Deepgram key is set:
-
-```bash
-pip install "herandhim[stt-local]"
-```
-
-```json
-"stt": {
-  "provider": "auto",                     // auto | deepgram | local
-  "local": { "model": "base", "computeType": "int8" }
-}
-```
-
-`provider: "auto"` (the default) prefers Deepgram when a key is set and falls
-back to the local model if the cloud call fails; pin `"local"`
-(`HERANDHIM_STT_PROVIDER=local`) to guarantee audio stays on the box. Model
-sizes trade accuracy for footprint: `tiny` (~0.5 GB RAM at int8, fastest),
-`base` (default, ~0.7 GB), `small` (~1.5 GB, noticeably better on accents and
-Chinese). `int8` is the right `computeType` on CPU; the model downloads once
-on first use.
-
-**Speaking back.** The same shape on the way out — two text-to-speech
-engines behind one knob:
-
-- **ElevenLabs** (cloud) — set `elevenlabs.apiKey` / `ELEVENLABS_API_KEY`;
-  used automatically when the key exists.
-- **Piper** (🏠 local) — no key, text never leaves your machine. Install the
-  extra and it kicks in whenever no ElevenLabs key is set:
-
-```bash
-pip install "herandhim[tts-local]"   # plus ffmpeg on the PATH
-```
-
-```json
-"tts": {
-  "provider": "auto",                     // auto | elevenlabs | local
-  "local": { "engine": "piper", "voice": "zh_CN-huayan-medium" }
-}
-```
-
-`provider: "auto"` (the default) prefers ElevenLabs when a key is set and
-falls back to local Piper if the cloud call fails; pin `"local"`
-(`HERANDHIM_TTS_PROVIDER=local`) to guarantee text stays on the box. The
-default voice is natural Mandarin (`zh_CN-huayan-medium`, downloaded once on
-first use); set `tts.local.voice` to any other
-[Piper voice name](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/VOICES.md)
-or to the path of a `.onnx` model you already have. Telegram voice notes must
-be OGG/Opus or MP3, so the local path needs **ffmpeg** with opus (any standard
-build; the Docker image already ships it) — without ffmpeg she quietly sticks
-to text. Prefer Kokoro's prosody? Set `tts.local.engine: "kokoro"` after
-`pip install kokoro` (heavier — it pulls in PyTorch). The old gTTS fallback
-survives only inside the `tts` skill as a last resort when neither real
-engine is available.
-
-**She answers voice with voice.** Send her a voice note and, when a TTS
-provider is usable, the reply comes back as a voice note too — reply in kind.
-`channels.telegram.replyInKindVoice` controls it:
-
-```json
-"channels": {
-  "telegram": { "replyInKindVoice": "auto", "voiceReplyMaxChars": 350 }
-}
-```
-
-`"auto"` (the default) voices replies up to `voiceReplyMaxChars` and only
-sometimes voices a tiny ack ("嗯嗯") so it never turns into voice-note spam;
-`true` always answers voice with voice (still length-capped); `false` turns
-it off (`HERANDHIM_REPLY_IN_KIND_VOICE=false`). Any TTS miss — no provider,
-synthesis error, no ffmpeg — silently falls back to text: the reply is never
-dropped. Text messages still get text; she only speaks when spoken to, plus
-the occasional voice note she decides to send via the `tts` skill.
-
-With no ElevenLabs key, `pip install "herandhim[tts-local]"` + ffmpeg is all
-it takes: she hears you through local faster-whisper and answers in her own
-local Piper voice, fully offline.
-
----
-
-## 🧠 Memory & compaction
-
-Long-term memory is plain Markdown under `~/.herandhim/context/memory/`.
-Writes are **consolidated at write time**: before a new fact is saved, the most
-similar existing memories are retrieved and one small LLM call decides whether
-to add it, update an existing entry, delete an invalidated one, or skip a
-duplicate — so "just moved to Shanghai" updates the one current city instead of
-stacking a contradiction under a freshly invented key. Any failure falls back
-to a plain write, and you can turn it off with `memory.consolidation: false`
-(or `HERANDHIM_MEMORY_CONSOLIDATION=false`).
-
-On top of that there's an optional **overnight consolidation** pass — a
-quiet-hours cron job (03:30 local by default) that sweeps each memory store
-with the same merge protocol: recently-updated entries are compared against
-the rest of the store, duplicates get merged into one key, and invalidated
-entries are moved to `ARCHIVE.md` in the same directory — never hard-deleted.
-System keys (name, profile, onboarding state, …) are never touched, LLM usage
-is capped per night, and any failure is a logged no-op that leaves `MEMORY.md`
-intact. A short report of what happened lands in the daemon log and in
-`context/logs/overnight_consolidation.md`. It's **off by default** — enable
-with `memory.overnightConsolidation: true` (or
-`HERANDHIM_MEMORY_OVERNIGHT_CONSOLIDATION=true`); tune the run hour with
-`memory.overnightHour` (default `3`) and opt into age-based archiving of
-entries untouched for N days with `memory.overnightArchiveDays` (default `0`
-= never archive by age).
-
-When a long conversation is compacted, durable facts are first flushed to
-memory, then the older messages are replaced by a **structured summary** with
-mandatory sections — relationship thread · user facts (confirmed) · open plans
-& dates · emotional tone · pending asks & promises · do-not-lose — so open
-plans, nicknames, and promises survive compact chains instead of eroding into a
-generic paragraph. Recent messages are always kept verbatim.
-
----
-
-## 📷 AI selfies
-
-**Thirteen backends** — set one key and the right one is picked
-automatically, or name it explicitly with `skills.image.provider` /
-`HERANDHIM_IMAGE_PROVIDER`:
-
-| Backend | Default model | Key | Same face across shots |
-|---------|---------------|-----|------------------------|
-| **`pollinations`** | `flux` | *none* | — |
-| **`gemini`** | `gemini-2.5-flash-image` | `HERANDHIM_IMAGE_GEMINI_KEY` | ✅ |
-| **`openrouter`** | `google/gemini-2.5-flash-image` | `HERANDHIM_IMAGE_OPENROUTER_KEY` | ✅ |
-| **`openai`** | `gpt-image-1` | `HERANDHIM_IMAGE_OPENAI_KEY` | ✅ |
-| **`bfl`** | `flux-kontext-pro` | `HERANDHIM_BFL_API_KEY` | ✅ |
-| **`seedream`** | `seedream-5-0-lite-260128` | `HERANDHIM_SEEDREAM_API_KEY` | ✅ |
-| **`fal`** | `fal-ai/flux/schnell` | `HERANDHIM_FAL_KEY` | — |
-| **`replicate`** | `black-forest-labs/flux-schnell` | `HERANDHIM_REPLICATE_API_TOKEN` | — |
-| **`stability`** | `core` | `HERANDHIM_STABILITY_API_KEY` | — |
-| **`dashscope`** | `wan2.2-t2i-flash` | `HERANDHIM_DASHSCOPE_API_KEY` | — |
-| **`comfyui`** | your workflow | *none* | ✅ with `identityWorkflow` |
-| **`sdwebui`** | your checkpoint | *none* | — |
-| **`custom`** | yours | `HERANDHIM_IMAGE_API_KEY` | ✅ |
-
-Three of these need **no new signup at all**. `pollinations` needs no account
-whatsoever — photos work before you've registered anywhere. `gemini` and
-`openrouter` reuse the key you already pasted for vision or chat, so the
-one-line quickstart at the top of this README gives you a companion who can
-already send selfies.
-
-For the **local** options — [ComfyUI](https://github.com/comfyanonymous/ComfyUI)
-or [Automatic1111](https://github.com/AUTOMATIC1111/stable-diffusion-webui) —
-there's no key and no upload: **nothing about her appearance ever leaves your
-machine**. ComfyUI runs the built-in workflow by default, or point
-`skills.comfyui.workflow` at your own exported API-format graph and it will run
-that instead (`%prompt%`, `%negative%`, `%seed%`, `%width%`, `%height%`,
-`%model%` get substituted).
-
-**Local face consistency (ComfyUI identity workflows).** Set
-`skills.comfyui.identityWorkflow` (or `HERANDHIM_COMFYUI_IDENTITY_WORKFLOW`) to
-`flux-pulid` or `sdxl-instantid` and her reference portrait is injected into a
-bundled PuLID / InstantID graph — same face across shots, nothing leaves your
-machine. This needs the matching node pack installed in ComfyUI
-([ComfyUI-PuLID-Flux](https://github.com/balazik/ComfyUI-PuLID-Flux) or
-[ComfyUI_InstantID](https://github.com/cubiq/ComfyUI_InstantID)) plus its
-models; the pinned filenames are listed in
-[`herandhim/templates/comfyui/README.md`](herandhim/templates/comfyui/README.md).
-If the identity nodes aren't installed, HerAndHim logs a warning and falls back
-to plain generation instead of failing the photo. You can also point
-`identityWorkflow` at your own exported API-format graph — `%reference%` is
-substituted with the uploaded face reference. `sdwebui` stays best-effort
-(stable seed + appearance description); for local face anchoring use ComfyUI.
-
-If you care most about **her looking like the same person every time**, use a
-backend with reference-image support — `bfl` (FLUX.1 Kontext is built for
-exactly this), `seedream`, `openai`, `gemini`, `openrouter`, or local `comfyui`
-with an identity workflow (above). The rest still generate; they just lean on
-the stable seed and the appearance description instead of a face anchor.
-
-Aggregators that speak the OpenAI image API (Together, DeepInfra, Novita,
-SiliconFlow, Fireworks…) need no dedicated backend — point `custom` at them.
-
-**Three trigger paths:**
-
-- **Scheduled** — fires at the times in `selfie.schedule` (default 10:00 / 16:00 / 20:00)
-- **Proactive** — attached to a proactive message with `proactiveProbability` chance
-- **On demand** — when the user says something like "send me a selfie", the LLM invokes the `selfie` skill
-
-**Scene-driven.** Each selfie's content is derived from the activity scheduled for the
-current time in `today_plan.md`. If the plan says *"10:00 coffee on the balcony"*, the
-10:00 selfie will be exactly that.
-
-**Visual consistency.**
-- Edit `~/.herandhim/context/persona/appearance.md` to lock the character's look
-- Drop reference portraits into `~/.herandhim/context/photos/reference/` for face anchoring
-- A stable seed derived from the appearance description keeps the face consistent across shots
-
-Photos are stored under `~/.herandhim/context/photos/` and pruned automatically after 30 days.
+</details>
 
 ---
 
 ## 📁 Project layout
 
 ```
-HerAndHim/
+komorebi-ai/
 ├── herandhim/
-│   ├── main.py                  # CLI entry point
-│   ├── onboard.py               # setup wizard
-│   ├── daemon.py                # daemon process manager
-│   ├── server.py                # Telegram + scheduler bootstrap
+│   ├── main.py                      # CLI entry point (onboard, start, chat, doctor, storage, service)
+│   ├── onboard.py                   # interactive setup wizard
+│   ├── companion.py                 # companion identity & localization choices
+│   ├── config.py                    # dynamic HERANDHIM_HOME config loader
+│   ├── daemon.py / windows_service.py / doctor.py / server.py / session_manager.py
 │   ├── core/
-│   │   ├── agent.py             # core reasoning loop
-│   │   ├── persistent_agent.py  # session persistence
-│   │   ├── tools.py             # tool dispatch
-│   │   ├── skill_loader.py      # three-tier progressive skill loading
-│   │   ├── compaction.py        # context compaction
-│   │   ├── stt.py               # speech-to-text (Deepgram / local faster-whisper)
-│   │   ├── tts.py               # text-to-speech (ElevenLabs / local Piper·Kokoro)
-│   │   ├── llm/                 # provider adapters (6)
-│   │   ├── memory/              # Markdown memory + emotional graph + milestones + temporal index
-│   │   ├── retrieval/           # BM25 + dense + RRF + LLM reranker
-│   │   ├── knowledge/           # knowledge-base RAG
-│   │   └── image_gen/           # selfie pipeline (13 backends)
+│   │   ├── agent.py                 # reasoning loop, Static/[[VOLATILE]] prompt budget, sidecar dispatch
+│   │   ├── turn_sidecar.py          # unified post-turn structured extraction
+│   │   ├── emotion_state.py / body_state.py / reflex.py
+│   │   ├── life_sim.py / life_world.py / proactive_state.py
+│   │   ├── attunement.py / co_experience.py / thought_of_you.py / first_meet.py
+│   │   ├── thai_style.py / lang.py / culture.py / humanize.py / safety.py / say_vs_do.py
+│   │   ├── jsonl_utils.py / storage.py / stt.py / tts.py / tools.py
+│   │   ├── llm/                     # provider adapters + vision routing guard
+│   │   ├── memory/                  # emotional_graph, conflict, milestones, narrative_arcs,
+│   │   │                            # soul_crystallization, couple_culture, consolidation, manager
+│   │   ├── retrieval/               # BM25 + dense + RRF + reranker
+│   │   └── image_gen/               # selfie pipeline (13 backends) + pin-protected photo_album
 │   ├── channels/
-│   │   └── telegram_bot.py      # Telegram bot (streaming / voice / images)
+│   │   ├── line_bot.py              # LINE Messaging API (debounce, bursts, media, voice, stickers, quota)
+│   │   └── telegram_bot.py          # Telegram bot
 │   ├── scheduler/
-│   │   ├── cron.py              # generic cron jobs
-│   │   ├── planner.py           # daily 24-hour plan generator
-│   │   ├── proactive.py         # sentiment-aware proactive messages
-│   │   ├── selfie_task.py       # scheduled selfies
-│   │   └── heartbeat.py         # heartbeat monitor
-│   ├── web/                     # FastAPI dashboard + WebSocket chat
-│   └── templates/               # built-in persona / soul / skills
-├── tests/
+│   │   ├── planner.py / proactive.py / cron.py / selfie_task.py / wishlist.py / overnight.py / heartbeat.py
+│   ├── web/                         # FastAPI dashboard (app.py, sanctum_api.py, static/index.html)
+│   ├── data/holidays/TH.json        # Thai holiday calendar
+│   └── templates/                   # soul, persona, profile, skills, comfyui workflows
+├── tests/                           # 34 pytest modules (645 tests)
+├── ROADMAP.md                       # Phases 1–8 roadmap & architectural rules
+├── docs/bug-hunt/BUG_LEDGER.md      # 6-round stabilization & convergence ledger
 ├── pyproject.toml
-└── LICENSE
+└── LICENSE                          # AGPL-3.0
 ```
 
 ---
 
-## 🛠️ Development
+## 🛠️ Development & Testing
 
 ```bash
-git clone https://github.com/ericwang915/HerAndHim.git
-cd HerAndHim
-python -m venv .venv && source .venv/bin/activate
+git clone https://github.com/PhongsathonDev/komorebi-ai.git
+cd komorebi-ai
+python -m venv .venv
+# activate .venv, then:
 pip install -e .
-pytest tests/ -v
-ruff check herandhim tests
+pip install pytest ruff
+python -m compileall -q herandhim tests
+ruff check herandhim/ tests/
+pytest tests/ -v --tb=short
 ```
 
 ---
 
 ## 🛡️ Safety & responsible self-hosting
 
-HerAndHim is a **relationship-simulation engine for adults (18+)** — an
-emotional-companionship research project, not an adult-content generator.
-Everything the companion says is generated fiction: it is not a person, and not
-a substitute for professional help.
+Komorebi AI is a **relationship-simulation engine for adults (18+)** — an emotional-companionship project, not an adult-content generator. Everything the companion says is generated fiction: it is not a person, and not a substitute for professional help.
 
-**It ships SFW.** The bundled personas, prompts, and image pipeline are written
-for everyday companionship — a friend who texts you about her day. Explicit
-sexual content is not a feature, is not included, and the image guard refuses
-categorically illegal generation outright. Personas depicting minors are blocked
-at the code level and are never acceptable, in any form, including text.
+- **Crisis safety (`herandhim/core/safety.py`):** Always enabled ahead of persona immersion — detects acute distress in Thai, English, and Chinese and responds with real helpline resources (including Thai Mental Health Hotline **1323** and Samaritans Thailand **02-113-6789**).
+- **Image content guard (`herandhim/core/image_gen/guard.py`):** Blocks illegal/unsafe generation at the chokepoint.
+- **Dashboard & shell security:** Binds to `127.0.0.1` by default, enforces `web.accessToken` when exposed off-loopback, and disables `tools.runCommand` by default when exposed.
 
-Two guardrails ship enabled and are deliberately not configuration flags:
-
-- **Crisis safety** (`herandhim/core/safety.py`) — detects acute distress and
-  responds with care and real helpline resources ahead of persona immersion.
-- **Image content guard** (`herandhim/core/image_gen/guard.py`) — blocks
-  categorically illegal image generation at the single chokepoint.
-
-If you self-host, you are the operator: local laws on AI chat services, data
-protection, and age restrictions are your responsibility.
-
-### Exposing the dashboard
-
-The dashboard is a control panel for the agent — whoever reaches it can chat
-as you, read her memories, change the config, and (when enabled) run shell
-commands. So it is **local-only by default** and gated the moment it isn't:
-
-| Where | Default | What's enforced |
-|---|---|---|
-| `pip install` / `herandhim start` | `web.host` = `127.0.0.1` | nothing — it's your machine. Set `web.accessToken` if you want a prompt anyway. |
-| Docker / `docker compose` | port published to `127.0.0.1` only | an access token, always (the container binds `0.0.0.0` inside). Printed in the log on startup, or set `HERANDHIM_WEB_ACCESS_TOKEN`. |
-| `web.host: 0.0.0.0`, Fly.io, a LAN/VPS | — | **refuses to start** without `web.accessToken` / `HERANDHIM_WEB_ACCESS_TOKEN`. |
-
-The token is a shared secret: paste it once in the browser (it becomes an
-HttpOnly cookie) or send `Authorization: Bearer <token>` from scripts. Make
-it long and random — `openssl rand -base64 32` is fine.
-
-The agent's shell tool (`run_command`) is **off by default whenever the
-dashboard isn't loopback-only**, including in Docker. Skills that run a
-script (weather, horoscope, news, local TTS…) need it; turn it back on with
-`"tools": { "runCommand": true }` or `HERANDHIM_TOOLS_RUN_COMMAND=true` once
-the token is in place. The command denylist in `core/tools.py` is defence in
-depth, not a substitute for authentication.
-
-📄 **[SAFETY.md](SAFETY.md)** — the full crisis protocol, content limits, and
-anti-dark-pattern design decisions.
-🔒 **[SECURITY.md](SECURITY.md)** — hardening notes and vulnerability reporting.
-
-### Status
-
-**v0.2.0 — early but real.** Runs daily on the maintainer's own machine. The
-companion engine (memory, daily life, photos, humanized delivery) is stable;
-the web dashboard is functional but plain. Expect rough edges in setup.
-
-Roadmap: richer local-model UX · realtime voice calls · a desktop
-avatar mode · more languages. Ideas and issues welcome.
+See **[SAFETY.md](SAFETY.md)** and **[SECURITY.md](SECURITY.md)** for full details.
 
 ---
 
-## ⭐ Share this
+## 📄 License & Attribution
 
-HerAndHim is found by stars and word of mouth, not ads. If a privacy-first
-companion is what you wanted the hosted apps to be, [star the
-repo](https://github.com/ericwang915/HerAndHim) — that's how the next person
-finds it. GitHub will also ping you when new personas, models, or features
-land.
-
-Writing it up on HN, Reddit, 即刻, V2EX, or a group chat? A link plus *why
-you self-host* is enough. No need to oversell.
-
----
-
-## 📄 License
-
-[AGPL-3.0](LICENSE) — free to self-host, modify, and share. If you run a
-modified version as a service for others, you must open-source your
-modifications. (This keeps hosted forks honest.)
-
----
-
-<p align="center">
-  <sub>Made with 💕 by HerAndHim</sub><br>
-  <sub>From the team behind <a href="https://audiee.ai">Audiee.ai</a> — private AI meeting notes for Mac with a long-term memory of every meeting.</sub>
-</p>
+[AGPL-3.0](LICENSE) — free to self-host, modify, and share.
+Forked from **[HerAndHim](https://github.com/ericwang915/HerAndHim)** by Eric Wang. If you run a modified version as a service for others, you must open-source your modifications under AGPL-3.0.
