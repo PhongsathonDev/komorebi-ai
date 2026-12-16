@@ -2682,7 +2682,7 @@ async function maybeAskForLlmKey() {
             Pick a provider and paste the key.
           </p>
         </div>
-        <button id="llm-key-close" type="button" class="text-gray-500 hover:text-white text-sm leading-none p-1" title="Close">✕</button>
+        <button id="llm-key-close" type="button" class="text-gray-600 hover:text-gray-300 transition-colors text-sm leading-none p-1" title="Close">✕</button>
       </div>
       <select id="llm-key-provider"
         class="w-full px-3.5 py-2.5 bg-surface-950 border border-surface-700/60 rounded-lg text-sm text-white">
@@ -2693,9 +2693,9 @@ async function maybeAskForLlmKey() {
       <a id="llm-key-link" href="#" target="_blank" rel="noopener"
          class="block text-xs text-brand-400 hover:text-brand-300">Where do I get a key? →</a>
       <p id="llm-key-status" class="text-sm min-h-[1.2em] text-gray-500"></p>
-      <div class="space-y-2">
+      <div class="space-y-2.5">
         <button id="llm-key-save" class="btn-primary w-full !py-2.5">Save and continue</button>
-        <button id="llm-key-skip" type="button" class="btn-ghost w-full !py-2 text-sm text-gray-400 hover:text-white">Skip for now (ใส่ทีหลัง)</button>
+        <button id="llm-key-skip" type="button" class="block mx-auto text-xs text-gray-500 hover:text-gray-300 transition-colors pt-1">Skip for now</button>
       </div>
     </div>`;
   document.body.appendChild(el);
@@ -2716,6 +2716,7 @@ async function maybeAskForLlmKey() {
   };
   skip.onclick = skipModal;
   closeBtn.onclick = skipModal;
+  el.addEventListener('click', e => { if (e.target === el) skipModal(); });
   document.addEventListener('keydown', onEsc);
 
   const syncProvider = () => {
