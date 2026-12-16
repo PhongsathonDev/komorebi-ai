@@ -19,7 +19,6 @@ from herandhim.core.memory.consolidation import (
 )
 from herandhim.core.memory.manager import MemoryManager
 
-
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 def make_provider(payload):

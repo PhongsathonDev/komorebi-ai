@@ -64,7 +64,8 @@ class HeartbeatMonitor:
             try:
                 log_path = _log_file()
             except Exception:
-                log_path = os.path.join(os.path.expanduser("~/.herandhim"), "context", "logs", "heartbeat.log")
+                base_home = os.environ.get("HERANDHIM_HOME") or os.path.expanduser("~/.herandhim")
+                log_path = os.path.join(base_home, "context", "logs", "heartbeat.log")
         self._log_path = log_path
         self._running = False
         self._task: asyncio.Task | None = None

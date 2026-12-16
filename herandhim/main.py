@@ -415,6 +415,7 @@ def _cmd_service(args) -> None:
 
 def _cmd_doctor(args) -> None:
     import json as _json
+
     from .doctor import format_doctor_report, run_doctor
 
     report = run_doctor(config_path=args.config)

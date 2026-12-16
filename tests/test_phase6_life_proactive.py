@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
 import json
-from pathlib import Path
 import random
 import tempfile
-from types import SimpleNamespace
 import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
@@ -30,7 +30,6 @@ from herandhim.scheduler.proactive import (
     ProactiveMessenger,
     evaluate_hard_gates,
     load_proactive_drafts,
-    save_proactive_drafts,
     select_best_candidate_d_reflection,
 )
 from herandhim.session_manager import SessionManager
@@ -307,7 +306,7 @@ class TestLifeWorld62(_TempHomeMixin, unittest.TestCase):
         store = MiniArcStore()
         a1 = store.create_arc("ฝึกทำทาร์ตไข่", stage_note="กำลังลองสูตรแป้ง", needs_user_advice=True)
         a2 = store.create_arc("ปั่นพอร์ตส่งลูกค้า", stage_note="เหลือแก้สี")
-        a3 = store.create_arc("ปลูกมอนสเตอร่า", stage_note="เพิ่งเปลี่ยนกระถาง")
+        store.create_arc("ปลูกมอนสเตอร่า", stage_note="เพิ่งเปลี่ยนกระถาง")
         # 4th open arc closes the oldest to keep max 3 open
         a4 = store.create_arc("ซ้อมวิ่ง 5km", stage_note="วันแรก")
         open_ids = {a.id for a in store.list_open()}

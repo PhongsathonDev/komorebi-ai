@@ -17,8 +17,6 @@ Design invariants:
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
-from datetime import datetime
 import json
 import logging
 import os
@@ -26,6 +24,8 @@ import tempfile
 import threading
 import time
 import uuid
+from dataclasses import asdict, dataclass
+from datetime import datetime
 from typing import Any
 
 from .. import timectx

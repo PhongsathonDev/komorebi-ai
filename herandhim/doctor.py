@@ -6,9 +6,9 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import shutil
 import sys
+from pathlib import Path
 from typing import Any
 
 from . import config

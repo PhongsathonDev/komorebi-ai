@@ -23,7 +23,11 @@ from pathlib import Path
 from typing import Any
 
 # Where everything lives: config, memory, photos, the SQLite store.
-_HERANDHIM_BASE = Path(os.environ.get("HERANDHIM_HOME", Path.home() / ".herandhim"))
+_INITIAL_ENV_HOME = os.environ.get("HERANDHIM_HOME")
+_INITIAL_HERANDHIM_BASE = (
+    Path(_INITIAL_ENV_HOME) if _INITIAL_ENV_HOME else Path.home() / ".herandhim"
+)
+_HERANDHIM_BASE = _INITIAL_HERANDHIM_BASE
 
 _TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
 
@@ -38,11 +42,16 @@ _CACHE_KEY = ""
 
 
 def _tenant_key() -> str:
-    return _CACHE_KEY
+    return _CACHE_KEY or os.path.realpath(str(home()))
 
 
 def home() -> Path:
     """The HerAndHim home directory (``~/.herandhim`` unless overridden)."""
+    if _HERANDHIM_BASE != _INITIAL_HERANDHIM_BASE:
+        return _HERANDHIM_BASE
+    env_home = os.environ.get("HERANDHIM_HOME")
+    if env_home != _INITIAL_ENV_HOME:
+        return Path(env_home) if env_home else Path.home() / ".herandhim"
     return _HERANDHIM_BASE
 
 

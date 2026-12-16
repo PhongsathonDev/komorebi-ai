@@ -27,6 +27,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FuturesTimeout
 from datetime import datetime
+from typing import Any
 
 from .. import config
 from .compaction import (
@@ -39,7 +40,6 @@ from .compaction import (
 )
 from .knowledge.rag import KnowledgeRAG
 from .llm.base import LLMProvider
-from .memory.emotional_graph import SentimentAnalyzer
 from .memory.manager import MemoryManager
 from .memory.temporal_index import TimelineEvent
 from .skill_loader import SkillRegistry
@@ -1878,7 +1878,7 @@ Don't repeat this if `bot_name` already exists in memory.
                 # Phase 8.2 Couple Culture & 8.3 Co-Experience
                 if not crisis_active and hasattr(self, "memory") and hasattr(self.memory, "couple_culture"):
                     _cc_dir, _cc_joke_ids = self.memory.couple_culture.format_for_volatile(
-                        stage=_stage_now if "_stage_now" in locals() else self.memory.relationship.get_stage(),
+                        stage=self.memory.relationship.get_stage(),
                         is_thai=(_ll == "th"),
                         now=bot_now,
                     )
@@ -2388,6 +2388,7 @@ Don't repeat this if `bot_name` already exists in memory.
             if isinstance(mf, dict) and mf.get("label"):
                 try:
                     from datetime import timedelta
+
                     from .personal_dates import PersonalDates
                     hours = float(mf.get("check_in_hours") or 12.0)
                     check_dt = datetime.now() + timedelta(hours=max(1.0, min(168.0, hours)))
@@ -2463,9 +2464,9 @@ Don't repeat this if `bot_name` already exists in memory.
         self._pending_attachments.clear()
         self._last_user_high_distress = False
         self._pending_diary_ts = None
-        self._pending_attunement_ids.clear()
-        self._pending_celebrated_arc_ids.clear()
-        self._pending_joke_ids.clear()
+        self._pending_attunement_ids = []
+        self._pending_celebrated_arc_ids = []
+        self._pending_joke_ids = []
         self._absence_hours = 0.0
         self._session_start_ts = time.time()
         self._init_system_prompt()

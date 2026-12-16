@@ -6,18 +6,17 @@ import os
 from unittest.mock import MagicMock
 
 from herandhim.core.compaction import (
-    estimate_tokens,
-    messages_to_text,
-    persist_compaction,
-    compact,
-    memory_flush,
-    build_summary_prompt,
-    _cap_summary,
     CHARS_PER_TOKEN,
     MAX_SUMMARY_CHARS,
     SUMMARY_SECTIONS,
+    _cap_summary,
+    build_summary_prompt,
+    compact,
+    estimate_tokens,
+    memory_flush,
+    messages_to_text,
+    persist_compaction,
 )
-
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 

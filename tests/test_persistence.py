@@ -6,7 +6,6 @@ import json
 import os
 from unittest.mock import MagicMock
 
-
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 def make_fake_provider(content="pong"):
@@ -23,8 +22,8 @@ def make_fake_provider(content="pong"):
 
 def make_minimal_agent(tmp_path, provider=None, store=None, session_id="test:1", cron_manager=None):
     """Build a PersistentAgent (or plain Agent) with minimal context."""
-    from herandhim.core.persistent_agent import PersistentAgent
     from herandhim.core.agent import Agent
+    from herandhim.core.persistent_agent import PersistentAgent
 
     memory_dir = str(tmp_path / "memory")
     os.makedirs(memory_dir, exist_ok=True)
@@ -221,7 +220,8 @@ class TestAgentCronTools:
         assert "scheduled" in result.lower()
 
     def test_cron_add_persisted_to_json(self, tmp_path):
-        from herandhim.scheduler.cron import _dynamic_jobs_file as _djf; DYNAMIC_JOBS_FILE = _djf()
+        from herandhim.scheduler.cron import _dynamic_jobs_file as _djf
+        DYNAMIC_JOBS_FILE = _djf()
         cron_mgr = self._make_cron_manager(tmp_path)
         cron_mgr.add_dynamic_job("persist_job", "0 8 * * *", "Daily check")
         assert os.path.exists(DYNAMIC_JOBS_FILE)
@@ -237,7 +237,8 @@ class TestAgentCronTools:
         assert "removed" in result.lower()
 
         # Should no longer be in JSON
-        from herandhim.scheduler.cron import _dynamic_jobs_file as _djf; DYNAMIC_JOBS_FILE = _djf()
+        from herandhim.scheduler.cron import _dynamic_jobs_file as _djf
+        DYNAMIC_JOBS_FILE = _djf()
         with open(DYNAMIC_JOBS_FILE) as f:
             data = json.load(f)
         assert "rm_job" not in data
@@ -253,9 +254,10 @@ class TestAgentCronTools:
         assert "No scheduled" in result
 
     def test_cron_list_shows_added_job(self, tmp_path):
+        import datetime
+
         from herandhim.scheduler.cron import CronScheduler
         from herandhim.session_manager import SessionManager
-        import datetime
 
         sm = SessionManager(lambda sid: MagicMock())
         jobs_path = str(tmp_path / "jobs.yaml")
@@ -271,7 +273,8 @@ class TestAgentCronTools:
         c._scheduler.get_jobs.return_value = [mock_job]
 
         # Fake the dynamic_jobs.json
-        from herandhim.scheduler.cron import _dynamic_jobs_file as _djf; DYNAMIC_JOBS_FILE = _djf()
+        from herandhim.scheduler.cron import _dynamic_jobs_file as _djf
+        DYNAMIC_JOBS_FILE = _djf()
         os.makedirs(os.path.dirname(DYNAMIC_JOBS_FILE), exist_ok=True)
         with open(DYNAMIC_JOBS_FILE, "w") as f:
             json.dump({"my_dynamic_job": {"cron": "0 9 * * *", "prompt": "hi"}}, f)
@@ -281,7 +284,8 @@ class TestAgentCronTools:
         assert "[dynamic]" in result
 
     def test_load_dynamic_jobs_from_json(self, tmp_path):
-        from herandhim.scheduler.cron import _dynamic_jobs_file as _djf; DYNAMIC_JOBS_FILE = _djf()
+        from herandhim.scheduler.cron import _dynamic_jobs_file as _djf
+        DYNAMIC_JOBS_FILE = _djf()
         os.makedirs(os.path.dirname(DYNAMIC_JOBS_FILE), exist_ok=True)
         with open(DYNAMIC_JOBS_FILE, "w") as f:
             json.dump({
@@ -294,6 +298,7 @@ class TestAgentCronTools:
         assert jobs["pre_existing"]["cron"] == "0 7 * * *"
 
     def teardown_method(self, method):
-        from herandhim.scheduler.cron import _dynamic_jobs_file as _djf; DYNAMIC_JOBS_FILE = _djf()
+        from herandhim.scheduler.cron import _dynamic_jobs_file as _djf
+        DYNAMIC_JOBS_FILE = _djf()
         if os.path.exists(DYNAMIC_JOBS_FILE):
             os.remove(DYNAMIC_JOBS_FILE)

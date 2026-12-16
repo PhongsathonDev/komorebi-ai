@@ -328,6 +328,7 @@ def test_readme_llm_table_covers_every_provider_in_the_registry():
     """The 'Supported LLMs' table sat at 6 rows while the code supported 16 —
     a reader comparing companions would count six and move on."""
     import re
+
     from herandhim.main import _OPENAI_COMPATIBLE
     readme = (ROOT / "README.md").read_text()
     table = re.search(r"## 🧠 Supported LLMs\n.*?(?=\n---)", readme, re.S).group(0)

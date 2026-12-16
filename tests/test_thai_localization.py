@@ -8,7 +8,7 @@ import sys
 import tempfile
 import types
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from unittest.mock import MagicMock, patch
 
 

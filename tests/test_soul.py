@@ -3,11 +3,11 @@ Tests for SOUL.md support in agent.py.
 """
 import os
 import tempfile
-import pytest
 from unittest.mock import MagicMock
 
-from herandhim.core.agent import Agent, _load_text_dir_or_file
+import pytest
 
+from herandhim.core.agent import Agent, _load_text_dir_or_file
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -242,8 +242,8 @@ class TestTelegramBot:
         assert bot._session_id(42) != bot._session_id(999)
 
     def test_messages_use_session_manager(self):
-        from herandhim.session_manager import SessionManager
         from herandhim.channels.telegram_bot import TelegramBot
+        from herandhim.session_manager import SessionManager
         calls = []
         def factory(sid):
             calls.append(1)
@@ -256,8 +256,8 @@ class TestTelegramBot:
         assert len(calls) == 1, "Same chat should reuse one Agent"
 
     def test_reset_via_session_manager(self):
-        from herandhim.session_manager import SessionManager
         from herandhim.channels.telegram_bot import TelegramBot
+        from herandhim.session_manager import SessionManager
         calls = []
         sm = SessionManager(lambda sid: (calls.append(1), MagicMock())[1])
         TelegramBot(session_manager=sm, token="dummy")
@@ -384,7 +384,7 @@ class TestHeartbeatMonitor:
         assert HeartbeatMonitor is not None
 
     def test_create_from_env_defaults(self, monkeypatch):
-        from herandhim.scheduler.heartbeat import create_heartbeat_from_env, DEFAULT_INTERVAL
+        from herandhim.scheduler.heartbeat import DEFAULT_INTERVAL, create_heartbeat_from_env
         monkeypatch.delenv("HEARTBEAT_INTERVAL_SEC", raising=False)
         monkeypatch.delenv("HEARTBEAT_ALERT_CHAT_ID", raising=False)
         hb = create_heartbeat_from_env(provider=MagicMock())
@@ -401,6 +401,7 @@ class TestHeartbeatMonitor:
 
     def test_probe_ok_sets_last_ok_true(self):
         import asyncio
+
         from herandhim.scheduler.heartbeat import HeartbeatMonitor
         provider = MagicMock()
         provider.chat.return_value = MagicMock(
@@ -412,6 +413,7 @@ class TestHeartbeatMonitor:
 
     def test_probe_fail_sets_last_ok_false(self):
         import asyncio
+
         from herandhim.scheduler.heartbeat import HeartbeatMonitor
         provider = MagicMock()
         provider.chat.side_effect = ConnectionError("LLM unreachable")

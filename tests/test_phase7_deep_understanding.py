@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from herandhim import config
@@ -22,8 +22,8 @@ from herandhim.core.memory.manager import MemoryManager
 from herandhim.core.memory.milestones import build_crystallization_seed
 from herandhim.core.memory.narrative_arcs import (
     MAX_OPEN_ARCS,
-    NarrativeArcStore,
     VOLATILE_MAX_TOKENS,
+    NarrativeArcStore,
 )
 from herandhim.core.memory.soul_crystallization import (
     MIN_RESONANCE_TO_CRYSTALLIZE,

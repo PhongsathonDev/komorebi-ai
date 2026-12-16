@@ -19,7 +19,6 @@ from herandhim.core.memory.overnight import (
 )
 from herandhim.core.memory.storage import MemoryStorage
 
-
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 def make_provider(payload):

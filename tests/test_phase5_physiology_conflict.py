@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
 import json
 import os
-from pathlib import Path
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
@@ -25,8 +25,8 @@ from herandhim.core.body_state import (
 )
 from herandhim.core.emotion_state import (
     EMOTION_BASELINES,
-    EmotionalState,
     MAX_RESIDUE_ITEMS,
+    EmotionalState,
 )
 from herandhim.core.image_gen import selfie as selfie_mod
 from herandhim.core.memory.conflict import ConflictStore

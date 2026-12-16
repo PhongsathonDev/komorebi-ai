@@ -17,16 +17,38 @@ from pathlib import Path
 
 from . import config
 
-# ── Paths ────────────────────────────────────────────────────────────────────
+# ── Paths (resolved at call time so HERANDHIM_HOME swaps stay isolated) ──────
 
-HERANDHIM_DIR = Path.home() / ".herandhim"
-PID_FILE = HERANDHIM_DIR / "herandhim.pid"
-LOG_FILE = HERANDHIM_DIR / "daemon.log"
-META_FILE = HERANDHIM_DIR / "daemon.meta.json"
+def _herandhim_dir() -> Path:
+    return Path(config.HERANDHIM_HOME)
+
+
+def _pid_file() -> Path:
+    return _herandhim_dir() / "herandhim.pid"
+
+
+def _log_file() -> Path:
+    return _herandhim_dir() / "daemon.log"
+
+
+def _meta_file() -> Path:
+    return _herandhim_dir() / "daemon.meta.json"
+
+
+def __getattr__(name: str) -> Path:
+    if name == "HERANDHIM_DIR":
+        return _herandhim_dir()
+    if name == "PID_FILE":
+        return _pid_file()
+    if name == "LOG_FILE":
+        return _log_file()
+    if name == "META_FILE":
+        return _meta_file()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _ensure_dir() -> None:
-    HERANDHIM_DIR.mkdir(parents=True, exist_ok=True)
+    _herandhim_dir().mkdir(parents=True, exist_ok=True)
 
 
 # ── Public API ───────────────────────────────────────────────────────────────
@@ -52,7 +74,8 @@ def start_daemon(
     if config_path:
         cmd += ["--config", config_path]
 
-    log_handle = open(LOG_FILE, "a", encoding="utf-8")
+    log_path = _log_file()
+    log_handle = open(log_path, "a", encoding="utf-8")
     log_handle.write(f"\n{'='*60}\n")
     log_handle.write(f"Starting HerAndHim daemon at {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
     log_handle.write(f"Command: {' '.join(cmd)}\n")
@@ -85,13 +108,13 @@ def start_daemon(
     time.sleep(1.0)
     if proc.poll() is not None:
         print(f"[HerAndHim] Daemon failed to start (exit code {proc.returncode}).")
-        print(f"[HerAndHim] Check logs: {LOG_FILE}")
+        print(f"[HerAndHim] Check logs: {log_path}")
         _cleanup_pid()
         return
 
     print(f"[HerAndHim] Daemon started (PID {proc.pid}).")
     print(f"[HerAndHim] Dashboard: http://localhost:{port}")
-    print(f"[HerAndHim] Logs: {LOG_FILE}")
+    print(f"[HerAndHim] Logs: {log_path}")
 
 
 def stop_daemon() -> None:
@@ -178,36 +201,36 @@ def print_status() -> None:
     if channels:
         print(f"  Channels : {', '.join(channels)}")
     print(f"  Dashboard: http://localhost:{status.get('port', 7788)}")
-    print(f"  Logs     : {LOG_FILE}")
+    print(f"  Logs     : {_log_file()}")
 
 
 # ── Internal helpers ─────────────────────────────────────────────────────────
 
 def read_pid() -> int | None:
     try:
-        return int(PID_FILE.read_text().strip())
+        return int(_pid_file().read_text().strip())
     except (FileNotFoundError, ValueError):
         return None
 
 
 def _write_pid(pid: int) -> None:
     _ensure_dir()
-    PID_FILE.write_text(str(pid) + "\n")
+    _pid_file().write_text(str(pid) + "\n")
 
 
 def _cleanup_pid() -> None:
-    PID_FILE.unlink(missing_ok=True)
-    META_FILE.unlink(missing_ok=True)
+    _pid_file().unlink(missing_ok=True)
+    _meta_file().unlink(missing_ok=True)
 
 
 def _write_meta(meta: dict) -> None:
     _ensure_dir()
-    META_FILE.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    _meta_file().write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 
 def _read_meta() -> dict:
     try:
-        return json.loads(META_FILE.read_text(encoding="utf-8"))
+        return json.loads(_meta_file().read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         return {}
 

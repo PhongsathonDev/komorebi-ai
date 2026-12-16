@@ -18,15 +18,15 @@ Storage: ``context/co_experience.json`` (atomic writes, thread-safe).
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, fields
-from datetime import datetime, timedelta
 import json
 import os
-from pathlib import Path
 import tempfile
 import threading
-from typing import Any
 import uuid
+from dataclasses import asdict, dataclass, fields
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 from .. import config
 
@@ -282,7 +282,6 @@ class CoExperienceStore:
         return due
 
     def mark_check_in_sent(self, co_id: str, now: datetime | None = None) -> bool:
-        cur = _to_naive_now(now)
         with _lock:
             items = self._load_unlocked()
             changed = False

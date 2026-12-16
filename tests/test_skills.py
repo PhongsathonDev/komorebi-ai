@@ -12,9 +12,9 @@ import pytest
 
 from herandhim.core.skill_loader import (
     SkillRegistry,
+    list_skills_in_category,
     load_skill_by_name,
     search_skills,
-    list_skills_in_category,
 )
 
 

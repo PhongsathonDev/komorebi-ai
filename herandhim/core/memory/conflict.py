@@ -16,13 +16,13 @@ anti-toxicity guardrails:
 
 from __future__ import annotations
 
-from datetime import datetime
 import json
 import logging
 import os
 import tempfile
 import threading
 import time
+from datetime import datetime
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -99,7 +99,7 @@ class ConflictStore:
             self._active = base
             raw_lessons = data.get("lessons") or []
             if isinstance(raw_lessons, list):
-                self._lessons = [l for l in raw_lessons if isinstance(l, dict)][-MAX_LESSONS:]
+                self._lessons = [item for item in raw_lessons if isinstance(item, dict)][-MAX_LESSONS:]
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             self._active = self._empty_active()
             self._lessons = []

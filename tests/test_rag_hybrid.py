@@ -12,7 +12,6 @@ Tests for the hybrid RAG pipeline:
 
 from unittest.mock import MagicMock
 
-
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 def make_corpus(texts: list[str], source: str = "test.txt") -> list[dict]:

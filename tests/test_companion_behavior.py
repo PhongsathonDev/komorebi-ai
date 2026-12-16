@@ -10,9 +10,8 @@ pins a behaviour a user would notice losing.
 
 from __future__ import annotations
 
-import os
 import tempfile
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 import pytest
 
@@ -152,7 +151,8 @@ def test_unanswered_messages_accumulate_then_reset_when_the_user_replies():
 
 def test_sulk_ledger_is_per_conversation():
     from herandhim.core import proactive_state as ps
-    ps.clear("telegram:a"); ps.clear("telegram:b")
+    ps.clear("telegram:a")
+    ps.clear("telegram:b")
     ps.record_sent("telegram:a")
     assert ps.unanswered("telegram:b") == 0
 
@@ -163,6 +163,7 @@ def test_sulk_ledger_is_per_conversation():
 def test_proactive_shares_the_users_session():
     """A separate session meant she had no memory of her own messages."""
     import inspect
+
     from herandhim.scheduler import proactive
     src = inspect.getsource(proactive)
     assert "_chat_session_id" in src
@@ -172,6 +173,7 @@ def test_proactive_shares_the_users_session():
 def test_proactive_generation_preserves_her_message_in_history():
     """chat() would persist the synthetic instruction as if the user sent it."""
     import inspect
+
     from herandhim.scheduler.proactive import _proactive_chat
 
     calls = {}
@@ -194,6 +196,7 @@ def test_proactive_generation_preserves_her_message_in_history():
 def test_telegram_path_wires_up_humanized_delivery():
     """Guards against the delivery helpers going unused again."""
     import inspect
+
     from herandhim.channels import telegram_bot
     src = inspect.getsource(telegram_bot)
     for hook in ("send_burst", "maybe_react", "reply_delay",
@@ -378,7 +381,8 @@ def test_bfl_sends_the_reference_image_that_keeps_her_face(monkeypatch, tmp_path
         _resp({"id": "j", "polling_url": "https://bfl/p"}))[1])
     monkeypatch.setattr(G.requests, "get", lambda *a, **kw: _resp(
         {"status": "Ready", "result": {"sample": "https://bfl/i.jpg"}}))
-    ref = tmp_path / "face.jpg"; ref.write_bytes(b"\xff\xd8\xffface")
+    ref = tmp_path / "face.jpg"
+    ref.write_bytes(b"\xff\xd8\xffface")
     _gen(monkeypatch, "bfl").generate("selfie", reference_image=str(ref))
     assert seen["body"]["input_image"], "Kontext needs the reference to preserve the subject"
 
@@ -481,6 +485,7 @@ def test_comfyui_submits_a_graph_then_fetches_the_rendered_file(monkeypatch):
 def test_comfyui_runs_your_own_workflow_when_you_point_at_one(monkeypatch, tmp_path):
     """Anyone already using ComfyUI has a tuned graph; ours shouldn't override it."""
     import json
+
     from herandhim.core.image_gen import generator as G
 
     wf = tmp_path / "mine.json"
@@ -528,6 +533,7 @@ def test_new_backends_cannot_ship_undocumented():
     """A backend nobody can find is a backend nobody uses."""
     import json
     import pathlib
+
     from herandhim.core.image_gen.generator import PROVIDERS
 
     root = pathlib.Path(__file__).resolve().parent.parent

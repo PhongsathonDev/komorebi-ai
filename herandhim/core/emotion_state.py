@@ -8,7 +8,6 @@ residue queue so feelings linger naturally and fade over real time.
 
 from __future__ import annotations
 
-from datetime import datetime
 import json
 import logging
 import math
@@ -16,6 +15,7 @@ import os
 import tempfile
 import threading
 import time
+from datetime import datetime
 from typing import Any
 
 logger = logging.getLogger(__name__)

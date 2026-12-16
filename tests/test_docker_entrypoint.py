@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import pathlib
 
 import pytest
@@ -213,12 +214,23 @@ def test_run_command_opt_in_comes_in_via_env(rc):
     assert rc.render(None, {"HERANDHIM_TOOLS_RUN_COMMAND": "true"})["tools"] == {"runCommand": "true"}
 
 
-def test_main_prints_the_token_and_locks_the_file_down(rc, tmp_path, capsys):
+def test_main_prints_the_token_and_locks_the_file_down(rc, tmp_path, capsys, monkeypatch):
     path = tmp_path / "herandhim.json"
+    chmod_modes: list[int] = []
+    orig_chmod = pathlib.Path.chmod
+
+    def _spy_chmod(self, mode, *args, **kwargs):
+        if self == path:
+            chmod_modes.append(mode)
+        return orig_chmod(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "chmod", _spy_chmod)
     assert rc.main([str(path)]) == 0
     token = json.loads(path.read_text())["web"]["accessToken"]
     assert f"dashboard access token: {token}" in capsys.readouterr().out
-    assert (path.stat().st_mode & 0o777) == 0o600
+    assert 0o600 in chmod_modes
+    if os.name != "nt":
+        assert (path.stat().st_mode & 0o777) == 0o600
 
 
 def test_render_never_mutates_its_input(rc):

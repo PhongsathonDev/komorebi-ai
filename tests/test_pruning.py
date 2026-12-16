@@ -4,21 +4,19 @@ Tests for EmotionalGraph and TemporalMemoryIndex pruning/capping logic.
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
-
 from herandhim.core.memory.emotional_graph import (
-    EmotionalGraph,
     MAX_DAYS_KEEP,
     MAX_EVENTS_KEEP,
     PRUNE_CHECK_INTERVAL,
+    EmotionalGraph,
 )
 from herandhim.core.memory.temporal_index import (
+    MAX_FILE_EVENTS,
+    MAX_MEMORY_EVENTS,
+    PRUNE_AFTER,
     TemporalMemoryIndex,
     TimelineEvent,
-    MAX_MEMORY_EVENTS,
-    MAX_FILE_EVENTS,
-    PRUNE_AFTER,
 )
-
 
 # ── EmotionalGraph pruning tests ──────────────────────────────────────────────
 

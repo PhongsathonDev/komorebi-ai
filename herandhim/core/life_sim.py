@@ -8,16 +8,16 @@ can query the companion's real-time activity, location, and availability.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 import json
 import logging
 import os
-from pathlib import Path
 import re
 import tempfile
 import threading
 import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from .. import config
