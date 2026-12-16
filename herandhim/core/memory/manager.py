@@ -44,11 +44,10 @@ import json
 import logging
 import os
 import re
-import threading
 
 from ..attunement import AttunementStore
 from ..emotion_state import EmotionalState
-from ..jsonl_utils import atomic_write_json
+from ..jsonl_utils import atomic_write_json, file_signature, get_path_lock
 from ..reflex import ReflexStore
 from ..retrieval.retriever import HybridRetriever
 from .conflict import ConflictStore
@@ -133,7 +132,8 @@ class MemoryManager:
         # Companion self-facts (things the companion revealed/improvised about
         # themselves so they never contradict their own past statements).
         self._companion_facts_path = _os.path.join(_memory_dir, "companion_facts.json")
-        self._companion_facts_lock = threading.Lock()
+        self._companion_facts_lock = get_path_lock(self._companion_facts_path)
+        self._companion_facts_sig: tuple[int, int] | None = None
         self._companion_facts: dict[str, str] = self._load_companion_facts()
 
     # ── Merged memories (local + global) ─────────────────────────────────────
@@ -332,6 +332,7 @@ class MemoryManager:
     # ── Companion self-facts (3.1) ───────────────────────────────────────────
 
     def _load_companion_facts(self) -> dict[str, str]:
+        self._companion_facts_sig = file_signature(self._companion_facts_path)
         if not os.path.isfile(self._companion_facts_path):
             return {}
         try:
@@ -343,8 +344,13 @@ class MemoryManager:
             logger.warning("[MemoryManager] Failed to load companion_facts.json: %s", exc)
         return {}
 
+    def _sync_companion_facts_locked(self) -> None:
+        if file_signature(self._companion_facts_path) != self._companion_facts_sig:
+            self._companion_facts = self._load_companion_facts()
+
     def _save_companion_facts_unlocked(self) -> None:
         atomic_write_json(self._companion_facts_path, self._companion_facts, trailing_newline=False)
+        self._companion_facts_sig = file_signature(self._companion_facts_path)
 
     def remember_companion_fact(self, key: str, value: str) -> str:
         """Persist a self-fact about the companion (overwrites on same key)."""
@@ -353,6 +359,7 @@ class MemoryManager:
         if not k:
             raise ValueError("Key is required for companion fact storage.")
         with self._companion_facts_lock:
+            self._sync_companion_facts_locked()
             self._companion_facts[k] = v
             self._save_companion_facts_unlocked()
         return f"Companion fact stored: [{k}] = {v}"
@@ -360,16 +367,19 @@ class MemoryManager:
     def get_companion_fact(self, key: str) -> str | None:
         """Return a companion self-fact by key, or None."""
         with self._companion_facts_lock:
+            self._sync_companion_facts_locked()
             return self._companion_facts.get(key)
 
     def list_companion_facts(self) -> dict[str, str]:
         """Return a copy of all stored companion self-facts."""
         with self._companion_facts_lock:
+            self._sync_companion_facts_locked()
             return dict(self._companion_facts)
 
     def forget_companion_fact(self, key: str) -> bool:
         """Delete a companion self-fact by key. Returns True if removed."""
         with self._companion_facts_lock:
+            self._sync_companion_facts_locked()
             if key not in self._companion_facts:
                 return False
             del self._companion_facts[key]

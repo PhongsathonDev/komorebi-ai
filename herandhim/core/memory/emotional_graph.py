@@ -24,6 +24,8 @@ from ..jsonl_utils import (
     append_jsonl,
     atomic_write_json,
     count_jsonl_lines,
+    file_signature,
+    get_path_lock,
     read_jsonl,
     rewrite_jsonl_atomic,
 )
@@ -376,7 +378,8 @@ class RelationshipStore:
         self._active_days: list[str] = []
         self._daily_gain_date: str = ""
         self._daily_gain_used: float = 0.0
-        self._lock = threading.RLock()
+        self._lock = get_path_lock(self._path)
+        self._loaded_sig: tuple[int, int] | None = None
         self._load()
 
     @staticmethod
@@ -433,6 +436,11 @@ class RelationshipStore:
             self._daily_gain_used = max(0.0, float(data.get("daily_gain_used", 0.0)))
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             self._reset(self._start_mode)
+        self._loaded_sig = file_signature(self._path)
+
+    def _sync_from_disk_locked(self) -> None:
+        if file_signature(self._path) != self._loaded_sig:
+            self._load()
 
     def _save(self) -> None:
         """Atomic write via temporary file."""
@@ -446,6 +454,7 @@ class RelationshipStore:
             "daily_gain_used": round(self._daily_gain_used, 3),
         }
         atomic_write_json(self._path, payload, trailing_newline=False)
+        self._loaded_sig = file_signature(self._path)
 
     def _reset(self, start_mode: str | None = None) -> None:
         mode = self._resolve_start_mode(start_mode)
@@ -465,6 +474,7 @@ class RelationshipStore:
     def reset_for_start_mode(self, start_mode: str) -> None:
         """Re-initialize dimensions and gate for a newly chosen start mode."""
         with self._lock:
+            self._sync_from_disk_locked()
             self._reset(start_mode)
             self._save()
 
@@ -473,6 +483,7 @@ class RelationshipStore:
     def get_closeness(self) -> float:
         """Return overall closeness score (0-100)."""
         with self._lock:
+            self._sync_from_disk_locked()
             if not self._data:
                 return 12.0
             return sum(self._data.get(d, 12.0) for d in self.DIMENSIONS) / len(self.DIMENSIONS)
@@ -480,6 +491,7 @@ class RelationshipStore:
     def get_stage(self) -> str:
         """Return one of: 'just_met', 'getting_close', 'dating', 'deeply_bonded'."""
         with self._lock:
+            self._sync_from_disk_locked()
             score = self.get_closeness()
             if score < 25.0:
                 return "just_met"
@@ -492,6 +504,7 @@ class RelationshipStore:
     def can_accept_confession(self, pacing: str | None = None) -> bool:
         """True if the Milestone Gate allows moving from getting_close -> dating."""
         with self._lock:
+            self._sync_from_disk_locked()
             if self._dating_confirmed:
                 return True
             rule = PACING_RULES[self._resolve_pacing(pacing)]
@@ -501,6 +514,7 @@ class RelationshipStore:
     def confirm_dating(self, anniversary_date: str | None = None) -> bool:
         """Unlock the Milestone Gate into 'dating' and record anniversary."""
         with self._lock:
+            self._sync_from_disk_locked()
             already = self._dating_confirmed
             self._dating_confirmed = True
             if not self._anniversary_date:
@@ -514,6 +528,7 @@ class RelationshipStore:
     def get_progression_state(self) -> dict[str, Any]:
         """Return full progression metadata for prompts, UI, and diagnostics."""
         with self._lock:
+            self._sync_from_disk_locked()
             pacing = self._resolve_pacing()
             rule = PACING_RULES[pacing]
             return {
@@ -555,6 +570,7 @@ class RelationshipStore:
             (Milestone Gate holds at ``getting_close`` until mutual confirmation).
         """
         with self._lock:
+            self._sync_from_disk_locked()
             today_str = today or datetime.now().date().isoformat()
             if today_str not in self._active_days:
                 self._active_days.append(today_str)
@@ -628,6 +644,7 @@ class RelationshipStore:
     ) -> dict[str, Any]:
         """Reward genuine conflict repair with trust & understanding growth (5.2)."""
         with self._lock:
+            self._sync_from_disk_locked()
             ceiling = 100.0 if self._dating_confirmed else 49.5
             self._data["trust"] = max(
                 0.0,
@@ -666,6 +683,7 @@ class RelationshipStore:
                 "understanding": "Understanding",
             }
         with self._lock:
+            self._sync_from_disk_locked()
             for dim in self.DIMENSIONS:
                 val = int(self._data.get(dim, 12))
                 emoji = "🟢" if val >= 70 else ("🟡" if val >= 40 else "🔴")
@@ -675,11 +693,13 @@ class RelationshipStore:
     def get_all(self) -> dict[str, float]:
         """Return raw dimension dict."""
         with self._lock:
+            self._sync_from_disk_locked()
             return dict(self._data)
 
     def update(self, data: dict[str, float]) -> None:
         """Bulk-update relationship dimensions."""
         with self._lock:
+            self._sync_from_disk_locked()
             for k, v in data.items():
                 if k in self.DIMENSIONS:
                     self._data[k] = max(0.0, min(100.0, float(v)))

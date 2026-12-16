@@ -26,11 +26,10 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-import threading
 from datetime import datetime
 from typing import Any, Dict
 
-from ..jsonl_utils import atomic_replace
+from ..jsonl_utils import atomic_replace, file_signature, get_path_lock
 
 _KEY_HEADER = re.compile(r"^## (.+)$", re.MULTILINE)
 _UPDATED_LINE = re.compile(r"^> Updated: (.+)$", re.MULTILINE)
@@ -48,18 +47,22 @@ class MemoryStorage:
         self._memory_file = os.path.join(memory_dir, "MEMORY.md")
         self._index_file = os.path.join(memory_dir, "INDEX.md")
         self.data: Dict[str, dict] = {}   # key → {"value": ..., "updated": ...}
-        self._lock = threading.RLock()
+        self._lock = get_path_lock(self._memory_file)
+        self._loaded_sig: tuple[int, int] | None = None
+        self._index_sig: tuple[int, int] | None = None
         self._load()
 
     # ── Persistence ───────────────────────────────────────────────────────────
 
     def _load(self) -> None:
         self._index_cache: str | None = None
+        self._index_sig = None
         self._daily_cache: str = ""
         self._daily_cache_ts: float = 0.0
         """Parse MEMORY.md into self.data."""
         if not os.path.exists(self._memory_file):
             self.data = {}
+            self._loaded_sig = file_signature(self._memory_file)
             return
 
         try:
@@ -67,9 +70,15 @@ class MemoryStorage:
                 text = f.read()
         except OSError:
             self.data = {}
+            self._loaded_sig = file_signature(self._memory_file)
             return
 
         self.data = self._parse_memory_md(text)
+        self._loaded_sig = file_signature(self._memory_file)
+
+    def _sync_from_disk_locked(self) -> None:
+        if file_signature(self._memory_file) != self._loaded_sig:
+            self._load()
 
     @staticmethod
     def _parse_memory_md(text: str) -> Dict[str, dict]:
@@ -142,6 +151,7 @@ class MemoryStorage:
                     f.flush()
                 atomic_replace(tmp_path, self._memory_file)
                 tmp_path = None
+                self._loaded_sig = file_signature(self._memory_file)
             except OSError as e:
                 print(f"Error saving MEMORY.md: {e}")
                 if tmp_path and os.path.isfile(tmp_path):
@@ -177,6 +187,7 @@ class MemoryStorage:
 
     def get(self, key: str) -> Any:
         with self._lock:
+            self._sync_from_disk_locked()
             entry = self.data.get(key)
             return entry["value"] if entry else None
 
@@ -184,12 +195,14 @@ class MemoryStorage:
         from ...core import timectx
         now = timectx.now_in_bot_tz().strftime("%Y-%m-%d %H:%M:%S")
         with self._lock:
+            self._sync_from_disk_locked()
             self.data[key] = {"value": str(value), "updated": now}
             self._save_memory_md()
             self._append_daily_log(key, str(value))
 
     def delete(self, key: str) -> None:
         with self._lock:
+            self._sync_from_disk_locked()
             if key in self.data:
                 del self.data[key]
                 self._save_memory_md()
@@ -197,23 +210,33 @@ class MemoryStorage:
     def list_all(self) -> Dict[str, Any]:
         """Return {key: value} for all entries (latest version)."""
         with self._lock:
+            self._sync_from_disk_locked()
             return {k: v["value"] for k, v in self.data.items()}
+
+    def list_entries(self) -> Dict[str, dict]:
+        """Return {key: {value, updated}} synced with disk."""
+        with self._lock:
+            self._sync_from_disk_locked()
+            return {k: dict(v) for k, v in self.data.items()}
 
     # ── INDEX.md — curated system info (cached) ────────────────────────────
 
     def read_index(self) -> str:
         """Read INDEX.md content (cached). Returns empty string if not found."""
         with self._lock:
-            if self._index_cache is not None:
+            sig = file_signature(self._index_file)
+            if self._index_cache is not None and sig == self._index_sig:
                 return self._index_cache
             if not os.path.isfile(self._index_file):
                 self._index_cache = ""
+                self._index_sig = sig
                 return ""
             try:
                 with open(self._index_file, "r", encoding="utf-8") as f:
                     self._index_cache = f.read().strip()
             except OSError:
                 self._index_cache = ""
+            self._index_sig = sig
             return self._index_cache
 
     def write_index(self, content: str) -> str:
@@ -223,6 +246,7 @@ class MemoryStorage:
             with open(self._index_file, "w", encoding="utf-8") as f:
                 f.write(content.strip() + "\n")
             self._index_cache = content.strip()
+            self._index_sig = file_signature(self._index_file)
             return self._index_file
 
     # ── Daily logs (cached with 60s TTL) ──────────────────────────────────

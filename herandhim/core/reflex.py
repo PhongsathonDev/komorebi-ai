@@ -16,13 +16,12 @@ import asyncio
 import json
 import logging
 import os
-import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
 
-from .jsonl_utils import atomic_write_json
+from .jsonl_utils import atomic_write_json, file_signature, get_path_lock
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +120,8 @@ class ReflexStore:
         self._affect_dir = affect_dir
         os.makedirs(self._affect_dir, exist_ok=True)
         self._path = os.path.join(self._affect_dir, "reflex_diary.json")
-        self._lock = threading.Lock()
+        self._lock = get_path_lock(self._path)
+        self._loaded_sig: tuple[int, int] | None = None
         self._entries: list[dict[str, Any]] = []
         self._last_fired: dict[str, float] = {}
         self._load()
@@ -144,6 +144,11 @@ class ReflexStore:
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             self._entries = []
             self._last_fired = {}
+        self._loaded_sig = file_signature(self._path)
+
+    def _sync_from_disk_locked(self) -> None:
+        if file_signature(self._path) != self._loaded_sig:
+            self._load()
 
     def _save(self) -> None:
         payload = {
@@ -151,6 +156,7 @@ class ReflexStore:
             "last_fired": {k: round(v, 3) for k, v in self._last_fired.items()},
         }
         atomic_write_json(self._path, payload, trailing_newline=False)
+        self._loaded_sig = file_signature(self._path)
 
     def evaluate_reflexes(
         self,
@@ -171,6 +177,7 @@ class ReflexStore:
         matched_val = 0.0
 
         with self._lock:
+            self._sync_from_disk_locked()
             for rule in _REFLEX_RULES:
                 trigger = str(rule["trigger"])
                 if stage in rule.get("disallowed_stages", ()):
@@ -222,6 +229,7 @@ class ReflexStore:
         )
 
         with self._lock:
+            self._sync_from_disk_locked()
             self._entries.append(entry.to_dict())
             if len(self._entries) > MAX_DIARY_ENTRIES:
                 self._entries = self._entries[-MAX_DIARY_ENTRIES:]
@@ -234,6 +242,7 @@ class ReflexStore:
     def peek_pending_diary(self) -> dict[str, Any] | None:
         """Return the newest undelivered diary entry without consuming it."""
         with self._lock:
+            self._sync_from_disk_locked()
             for entry in reversed(self._entries):
                 if not entry.get("delivered", False):
                     return dict(entry)
@@ -244,6 +253,7 @@ class ReflexStore:
         if not ts:
             return False
         with self._lock:
+            self._sync_from_disk_locked()
             changed = False
             for entry in self._entries:
                 if entry.get("ts") == ts and not entry.get("delivered", False):
@@ -255,6 +265,7 @@ class ReflexStore:
 
     def list_entries(self, limit: int = 10) -> list[dict[str, Any]]:
         with self._lock:
+            self._sync_from_disk_locked()
             return [dict(e) for e in self._entries[-max(1, limit):]]
 
     @staticmethod

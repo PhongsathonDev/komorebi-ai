@@ -236,6 +236,7 @@ def apply_choices(choices: dict[str, Any]) -> dict[str, Any]:
     culture_source = cleaned.get("companionCountry") or cleaned.get("userCountry") or ""
     cfg.setdefault("agent", {})["culture"] = country_to_culture(culture_source)
     cfg["agent"]["language"] = cleaned.get("userLanguage") or "en"
+    cfg.setdefault("isolation", {"perGroup": False})
 
     # Companion's home timezone — drives agent's "current local time" in the
     # system prompt.  Without this the agent inherits the user's tz or UTC,

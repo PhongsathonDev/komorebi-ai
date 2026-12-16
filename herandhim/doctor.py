@@ -47,26 +47,40 @@ def run_doctor(config_path: str | None = None) -> dict[str, Any]:
         checks.append(_check("config", "warn", f"Config file not found yet ({cfg_path})"))
 
     # 3. Primary LLM provider & API key
-    provider = config.get_str("llm", "provider", env="LLM_PROVIDER", default="deepseek").lower()
-    env_map = {
-        "deepseek": "DEEPSEEK_API_KEY",
-        "openai": "OPENAI_API_KEY",
-        "openrouter": "OPENROUTER_API_KEY",
-        "grok": "GROK_API_KEY",
-        "claude": "ANTHROPIC_API_KEY",
-        "anthropic": "ANTHROPIC_API_KEY",
-        "gemini": "GEMINI_API_KEY",
-    }
-    if provider in ("ollama", "local", "lmstudio", "custom"):
-        checks.append(_check("llm_primary", "pass", f"Provider '{provider}' (local/custom endpoint)"))
-    else:
-        env_key = env_map.get(provider, f"{provider.upper()}_API_KEY")
-        cfg_section = "claude" if provider == "anthropic" else provider
-        api_key = config.get_str("llm", cfg_section, "apiKey", env=env_key, default="")
+    from .main import _OPENAI_COMPATIBLE, _PROVIDER_ALIASES
+
+    raw_provider = config.get_str("llm", "provider", env="LLM_PROVIDER", default="deepseek").lower()
+    provider = _PROVIDER_ALIASES.get(raw_provider, raw_provider)
+    spec = _OPENAI_COMPATIBLE.get(provider)
+
+    if provider in ("ollama", "local", "lmstudio", "custom") or (spec and not spec.get("needs_key", True)):
+        checks.append(_check("llm_primary", "pass", f"Provider '{raw_provider}' (local/custom endpoint)"))
+    elif provider in ("claude", "anthropic"):
+        api_key = config.get_str("llm", "claude", "apiKey", env="ANTHROPIC_API_KEY", default="")
         if api_key:
-            checks.append(_check("llm_primary", "pass", f"Provider '{provider}' API key configured"))
+            checks.append(_check("llm_primary", "pass", f"Provider '{raw_provider}' API key configured"))
         else:
-            checks.append(_check("llm_primary", "fail", f"Missing API key for '{provider}' ({env_key})"))
+            checks.append(_check("llm_primary", "fail", f"Missing API key for '{raw_provider}' (ANTHROPIC_API_KEY)"))
+    elif provider == "gemini":
+        api_key = config.get_str("llm", "gemini", "apiKey", env="GEMINI_API_KEY", default="")
+        if api_key:
+            checks.append(_check("llm_primary", "pass", "Provider 'gemini' API key configured"))
+        else:
+            checks.append(_check("llm_primary", "fail", "Missing API key for 'gemini' (GEMINI_API_KEY)"))
+    elif spec is not None:
+        env_key = spec["env"]
+        api_key = config.get_str("llm", provider, "apiKey", env=env_key, default="")
+        if api_key:
+            checks.append(_check("llm_primary", "pass", f"Provider '{raw_provider}' API key configured"))
+        else:
+            checks.append(_check("llm_primary", "fail", f"Missing API key for '{raw_provider}' ({env_key})"))
+    else:
+        env_key = f"{provider.upper()}_API_KEY"
+        api_key = config.get_str("llm", provider, "apiKey", env=env_key, default="")
+        if api_key:
+            checks.append(_check("llm_primary", "pass", f"Provider '{raw_provider}' API key configured"))
+        else:
+            checks.append(_check("llm_primary", "fail", f"Missing API key for '{raw_provider}' ({env_key})"))
 
     # 4. Vision provider (optional)
     vis_provider = config.get_str("llm", "vision", "provider", env="VISION_PROVIDER", default="")

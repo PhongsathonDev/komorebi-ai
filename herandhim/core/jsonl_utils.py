@@ -11,11 +11,35 @@ import json
 import logging
 import os
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
+
+_PATH_LOCKS_GUARD = threading.Lock()
+_PATH_LOCKS: dict[str, threading.RLock] = {}
+
+
+def get_path_lock(path: str | Path) -> threading.RLock:
+    """Return a shared reentrant lock keyed by canonical file path."""
+    key = os.path.realpath(str(path))
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PATH_LOCKS[key] = lock
+        return lock
+
+
+def file_signature(path: str | Path) -> tuple[int, int] | None:
+    """Return ``(st_mtime_ns, st_size)`` for *path*, or None if missing."""
+    try:
+        st = os.stat(str(path))
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 def atomic_replace(
@@ -217,6 +241,8 @@ __all__ = [
     "atomic_replace",
     "atomic_write_json",
     "count_jsonl_lines",
+    "file_signature",
+    "get_path_lock",
     "inspect_jsonl_health",
     "read_jsonl",
     "rewrite_jsonl_atomic",

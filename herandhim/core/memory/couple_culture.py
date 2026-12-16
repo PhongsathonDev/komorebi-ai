@@ -16,14 +16,13 @@ import json
 import logging
 import os
 import re
-import threading
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
 from .. import timectx
-from ..jsonl_utils import atomic_write_json
+from ..jsonl_utils import atomic_write_json, get_path_lock
 
 logger = logging.getLogger(__name__)
 
@@ -301,7 +300,7 @@ class CoupleCultureStore:
             rel_dir = os.path.join(str(_cfg.HERANDHIM_HOME), "context", "relationship")
         self._dir = rel_dir
         self._path = os.path.join(rel_dir, "couple_culture.json")
-        self._lock = threading.Lock()
+        self._lock = get_path_lock(self._path)
 
     def _default_data(self) -> dict[str, Any]:
         return {

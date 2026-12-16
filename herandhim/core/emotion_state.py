@@ -12,12 +12,11 @@ import json
 import logging
 import math
 import os
-import threading
 import time
 from datetime import datetime
 from typing import Any
 
-from .jsonl_utils import atomic_write_json
+from .jsonl_utils import atomic_write_json, file_signature, get_path_lock
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +55,8 @@ class EmotionalState:
         self._affect_dir = affect_dir
         os.makedirs(self._affect_dir, exist_ok=True)
         self._path = os.path.join(self._affect_dir, "emotion_state.json")
-        self._lock = threading.Lock()
+        self._lock = get_path_lock(self._path)
+        self._loaded_sig: tuple[int, int] | None = None
         self._values: dict[str, float] = dict(EMOTION_BASELINES)
         self._updated_at: float = time.time()
         self._residue: list[dict[str, Any]] = []
@@ -84,6 +84,11 @@ class EmotionalState:
             self._values = dict(EMOTION_BASELINES)
             self._updated_at = time.time()
             self._residue = []
+        self._loaded_sig = file_signature(self._path)
+
+    def _sync_from_disk_locked(self) -> None:
+        if file_signature(self._path) != self._loaded_sig:
+            self._load()
 
     def _save(self) -> None:
         payload = {
@@ -92,8 +97,10 @@ class EmotionalState:
             "residue": list(self._residue[-MAX_RESIDUE_ITEMS:]),
         }
         atomic_write_json(self._path, payload, trailing_newline=False)
+        self._loaded_sig = file_signature(self._path)
 
     def _decay_locked(self, now: float | None = None) -> float:
+        self._sync_from_disk_locked()
         ts = time.time() if now is None else float(now)
         elapsed_hours = max(0.0, (ts - self._updated_at) / 3600.0)
         if elapsed_hours > 0.0:
@@ -278,6 +285,7 @@ class EmotionalState:
         vals = self.decay(now=now)
         dom, dom_val = self.dominant_emotion(now=now)
         with self._lock:
+            self._sync_from_disk_locked()
             residue = list(self._residue[-5:])
         return {
             "values": {k: round(v, 3) for k, v in vals.items()},

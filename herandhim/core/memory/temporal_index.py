@@ -17,12 +17,11 @@ from __future__ import annotations
 import logging
 import os
 import re
-import threading
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 
-from ..jsonl_utils import append_jsonl, read_jsonl, rewrite_jsonl_atomic
+from ..jsonl_utils import append_jsonl, file_signature, get_path_lock, read_jsonl, rewrite_jsonl_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +72,8 @@ class TemporalMemoryIndex:
         self._path = os.path.join(self._memory_dir, "timeline.jsonl")
         self._events: list[TimelineEvent] = []
         self._add_counter = 0  # tracks events since last prune check
-        self._lock = threading.RLock()
+        self._lock = get_path_lock(self._path)
+        self._loaded_sig: tuple[int, int] | None = None
         # Load only the most recent events into memory
         self._load_recent(max_events=MAX_MEMORY_EVENTS)
 
@@ -85,16 +85,24 @@ class TemporalMemoryIndex:
             TimelineEvent.from_dict(d)
             for d in read_jsonl(self._path, skip_corrupt=True)
         ]
+        self._loaded_sig = file_signature(self._path)
 
     def _load_recent(self, max_events: int = MAX_MEMORY_EVENTS) -> None:
         """Load only the most recent *max_events* from file into memory."""
         raw_events = read_jsonl(self._path, skip_corrupt=True, max_items=max_events)
         self._events = [TimelineEvent.from_dict(d) for d in raw_events]
+        self._loaded_sig = file_signature(self._path)
+
+    def _sync_from_disk_locked(self) -> None:
+        if file_signature(self._path) != self._loaded_sig:
+            self._load_recent(max_events=MAX_MEMORY_EVENTS)
 
     def _atomic_append(self, event: TimelineEvent) -> None:
         """Atomically append one event."""
         if not append_jsonl(self._path, event.to_dict()):
             logger.warning("Failed to write timeline event to %s", self._path)
+        else:
+            self._loaded_sig = file_signature(self._path)
 
     def _prune_file(self, max_events: int = MAX_FILE_EVENTS) -> None:
         """Trim the JSONL file to at most *max_events* lines (keeps the newest)."""
@@ -107,6 +115,7 @@ class TemporalMemoryIndex:
         if rewrite_jsonl_atomic(self._path, trimmed):
             logger.info("[TemporalIndex] Pruned to %d events.", max_events)
             self._events = [TimelineEvent.from_dict(d) for d in trimmed[-MAX_MEMORY_EVENTS:]]
+            self._loaded_sig = file_signature(self._path)
 
     # ── File-level query helpers ──────────────────────────────────────────────
 
@@ -154,6 +163,7 @@ class TemporalMemoryIndex:
     def add_event(self, event: TimelineEvent) -> None:
         """Add a new timeline event and persist it."""
         with self._lock:
+            self._sync_from_disk_locked()
             self._events.append(event)
             self._atomic_append(event)
             self._add_counter += 1
@@ -190,6 +200,7 @@ class TemporalMemoryIndex:
         """
         counts: dict[str, int] = defaultdict(int)
         with self._lock:
+            self._sync_from_disk_locked()
             for ev in self._events:
                 counts[ev.topic] += 1
         return sorted(counts.keys(), key=lambda t: -counts[t])
@@ -197,6 +208,7 @@ class TemporalMemoryIndex:
     def get_sessions(self) -> list[str]:
         """Return all unique session IDs from recent events in memory."""
         with self._lock:
+            self._sync_from_disk_locked()
             return list({ev.session_id for ev in self._events})
 
     def get_summary(self, days: int = 7) -> str:
@@ -204,6 +216,7 @@ class TemporalMemoryIndex:
         cutoff = (datetime.now() - timedelta(days=days)).isoformat()
         # For recent queries, memory events are sufficient (they cover the tail)
         with self._lock:
+            self._sync_from_disk_locked()
             recent = [e for e in self._events if e.timestamp >= cutoff]
         if not recent:
             return "No recent timeline events."

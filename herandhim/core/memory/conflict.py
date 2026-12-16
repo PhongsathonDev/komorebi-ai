@@ -19,12 +19,11 @@ from __future__ import annotations
 import json
 import logging
 import os
-import threading
 import time
 from datetime import datetime
 from typing import Any
 
-from ..jsonl_utils import atomic_write_json
+from ..jsonl_utils import atomic_write_json, file_signature, get_path_lock
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +58,8 @@ class ConflictStore:
         self._rel_dir = rel_dir
         os.makedirs(self._rel_dir, exist_ok=True)
         self._path = os.path.join(self._rel_dir, "conflict.json")
-        self._lock = threading.Lock()
+        self._lock = get_path_lock(self._path)
+        self._loaded_sig: tuple[int, int] | None = None
         self._active: dict[str, Any] = self._empty_active()
         self._lessons: list[dict[str, Any]] = []
         self._load()
@@ -104,6 +104,11 @@ class ConflictStore:
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             self._active = self._empty_active()
             self._lessons = []
+        self._loaded_sig = file_signature(self._path)
+
+    def _sync_from_disk_locked(self) -> None:
+        if file_signature(self._path) != self._loaded_sig:
+            self._load()
 
     def _save(self) -> None:
         payload = {
@@ -111,6 +116,7 @@ class ConflictStore:
             "lessons": list(self._lessons[-MAX_LESSONS:]),
         }
         atomic_write_json(self._path, payload, trailing_newline=False)
+        self._loaded_sig = file_signature(self._path)
 
     def _cooldown_check_locked(self, sensitivity: str, now: float) -> bool:
         """Auto-cool expired conflict back to 'none'. Returns True if still active."""
@@ -156,11 +162,13 @@ class ConflictStore:
     def is_active(self, *, sensitivity: str = "realistic", now: float | None = None) -> bool:
         ts = time.time() if now is None else float(now)
         with self._lock:
+            self._sync_from_disk_locked()
             return self._cooldown_check_locked(sensitivity, ts)
 
     def get_state(self, *, sensitivity: str = "realistic", now: float | None = None) -> dict[str, Any]:
         ts = time.time() if now is None else float(now)
         with self._lock:
+            self._sync_from_disk_locked()
             self._cooldown_check_locked(sensitivity, ts)
             return {
                 **self._active,
@@ -231,6 +239,7 @@ class ConflictStore:
         clean_reason = (reason or "").strip()[:120]
 
         with self._lock:
+            self._sync_from_disk_locked()
             if self._cooldown_check_locked(norm_sens, ts):
                 return False
             if self._recent_lesson_on_topic_locked(clean_topic, ts):
@@ -292,6 +301,7 @@ class ConflictStore:
         ts = time.time() if now is None else float(now)
         norm_sens = _norm_sensitivity(sensitivity)
         with self._lock:
+            self._sync_from_disk_locked()
             if not self._cooldown_check_locked(norm_sens, ts):
                 return {"status": "none", "resolved": False, "trust_bonus": 0.0, "understanding_bonus": 0.0}
 

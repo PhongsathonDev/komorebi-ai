@@ -204,6 +204,13 @@ def _get_agent() -> Agent | None:
 
     try:
         verbose = config.get("agent", "verbose", default=False)
+        try:
+            from .. import server as _srv
+            cron_mgr = getattr(_srv, "_cron_scheduler", None)
+            shared_rag = getattr(_srv, "_shared_rag", None)
+        except Exception:
+            cron_mgr = None
+            shared_rag = None
         # Use a tenant-wide session id so the dashboard and Telegram share one
         # conversation history per user. In single-tenant mode the key collapses
         # to "_single" and everything is unified anyway.
@@ -212,6 +219,8 @@ def _get_agent() -> Agent | None:
             verbose=bool(verbose),
             store=SessionStore(),       # SessionStore reads HERANDHIM_HOME → per-tenant
             session_id=_session_id_for_current_user(),
+            cron_manager=cron_mgr,
+            rag=shared_rag,
         )
     except Exception as exc:
         logger.warning("[Web] Agent init for tenant %s failed: %s", key, exc)
@@ -648,8 +657,14 @@ async def _api_setup_companion_save(request: Request):
         logger.exception("[setup/companion] save failed")
         return JSONResponse({"error": f"server error: {exc}"}, status_code=500)
 
-    # Drop the cached agent so subsequent chats see the new persona/soul
+    # Drop cached agents (web + SessionManager) so subsequent chats see the new persona/soul
     _reset_agent()
+    try:
+        from .. import server as _srv
+        _srv.invalidate_sessions()
+        _srv.reload_runtime_settings()
+    except Exception:
+        pass
 
     return JSONResponse({"ok": True, "choices": cleaned})
 
@@ -999,12 +1014,16 @@ async def _api_config_save(request: Request):
     patch = body.get("patch")
     clear_secrets = body.get("clearSecrets") or []
     touched_telegram = False
+    touched_line = False
 
     if isinstance(patch, dict):
         new_config = _deep_merge_config(copy.deepcopy(existing), patch)
         if isinstance(clear_secrets, list):
             _clear_secret_paths(new_config, clear_secrets)
-        touched_telegram = isinstance(patch.get("channels"), dict) and "telegram" in patch["channels"]
+        channels_patch = patch.get("channels")
+        if isinstance(channels_patch, dict):
+            touched_telegram = "telegram" in channels_patch
+            touched_line = "line" in channels_patch
     else:
         new_config = body.get("config")
         if not isinstance(new_config, dict):
@@ -1017,6 +1036,8 @@ async def _api_config_save(request: Request):
             incoming = _deep_get_raw(new_config, keys)
             if incoming is None or incoming == "" or incoming == _MASKED_PLACEHOLDER or "****" in str(incoming):
                 _deep_set(new_config, keys, original_value)
+        touched_telegram = True
+        touched_line = True
 
     validation_error = _validate_config_dict(new_config)
     if validation_error:
@@ -1058,12 +1079,18 @@ async def _api_config_save(request: Request):
 
     if touched_telegram and any("telegram" in type(b).__name__.lower() for b in _active_bots):
         await _stop_channel("telegram")
+    if touched_line and (
+        any("line" in type(b).__name__.lower() for b in _active_bots)
+        or (_fastapi_app is not None and getattr(_fastapi_app.state, "line_bot", None) is not None)
+    ):
+        await _stop_channel("line")
 
     channels_started = await _maybe_start_channels()
 
     runtime_reloaded: dict[str, Any] = {}
     try:
         from .. import server as _srv
+        _srv.invalidate_sessions()
         runtime_reloaded = _srv.reload_runtime_settings(provider=_provider)
     except Exception as exc:
         logger.warning("[Web] Runtime settings reload skipped/failed: %s", exc)
@@ -1177,9 +1204,9 @@ async def _api_memories(limit: int = 200):
     if agent is None:
         return {"total": 0, "entries": []}
 
-    # MemoryStorage keeps the full {key: {value, updated}} dict — reach in
-    # directly so we can carry the timestamp through to the UI.
-    raw = getattr(agent.memory.storage, "data", {})
+    # MemoryStorage keeps {key: {value, updated}} — use list_entries() so
+    # updates written by LINE/Telegram are synced from disk.
+    raw = agent.memory.storage.list_entries()
     entries = [
         {"key": k, "value": str(v.get("value", "")), "updated": v.get("updated", "")}
         for k, v in raw.items()
@@ -1361,6 +1388,11 @@ async def _api_save_index(request: Request):
         if agent is not None:
             agent.memory.storage._load()
             agent._init_system_prompt()
+        try:
+            from .. import server as _srv
+            _srv.reload_sessions_identity(reload_memory_index=True)
+        except Exception:
+            pass
 
         return {"ok": True, "path": str(index_file)}
     except Exception as exc:
@@ -1437,7 +1469,13 @@ async def _maybe_start_channels() -> list[str]:
         from ..server import start_channels
         new_bots = await start_channels(_provider, to_start, fastapi_app=_fastapi_app)
         _active_bots.extend(new_bots)
-        return [ch for ch in wanted if ch in running_types or ch in to_start]
+        started_types = set(running_types)
+        for bot in new_bots:
+            cls_name = type(bot).__name__.lower()
+            for ch in ("telegram", "line", "discord", "whatsapp"):
+                if ch in cls_name:
+                    started_types.add(ch)
+        return [ch for ch in wanted if ch in started_types]
     except Exception as exc:
         logger.warning("[Web] Channel start failed: %s", exc)
         return list(running_types)
@@ -1534,21 +1572,25 @@ def _reload_agent_identity() -> None:
     of, so this rebuilds the system prompt in place rather than resetting.
     """
     agent = _agents.get(_tenant_cache_key())
-    if agent is None:
-        return          # nothing built yet; it'll read the new files on boot
-    from ..core.agent import _load_text_dir_or_file
-    home = config.HERANDHIM_HOME
-    agent.soul_instruction = _load_text_dir_or_file(
-        str(home / "context" / "soul"), label="Soul"
-    )
-    agent.persona_instruction = _load_text_dir_or_file(
-        str(home / "context" / "persona"), label="Persona"
-    )
-    agent.tools_notes = _load_text_dir_or_file(
-        str(home / "context" / "tools"), label="Tools"
-    )
-    agent._needs_onboarding = False
-    agent._init_system_prompt()
+    if agent is not None:
+        from ..core.agent import _load_text_dir_or_file
+        home = config.HERANDHIM_HOME
+        agent.soul_instruction = _load_text_dir_or_file(
+            str(home / "context" / "soul"), label="Soul"
+        )
+        agent.persona_instruction = _load_text_dir_or_file(
+            str(home / "context" / "persona"), label="Persona"
+        )
+        agent.tools_notes = _load_text_dir_or_file(
+            str(home / "context" / "tools"), label="Tools"
+        )
+        agent._needs_onboarding = False
+        agent._init_system_prompt()
+    try:
+        from .. import server as _srv
+        _srv.reload_sessions_identity()
+    except Exception:
+        pass
 
 
 # ── Files management ──────────────────────────────────────────────────────────
@@ -1683,18 +1725,6 @@ async def _ws_chat(websocket: WebSocket):
                 continue
 
             agent = _get_agent()
-            if agent is None:
-                await websocket.send_json({
-                    "type": "error",
-                    "content": "LLM provider is not configured yet. Go to the Config tab and set your API key, then save.",
-                })
-                continue
-
-            if message.startswith("/compact"):
-                hint = message[len("/compact"):].strip() or None
-                result = agent.compact(instruction=hint)
-                await websocket.send_json({"type": "response", "content": result})
-                continue
 
             if message == "/status":
                 status = await _api_status()
@@ -1704,8 +1734,26 @@ async def _ws_chat(websocket: WebSocket):
             if message == "/clear":
                 SessionStore().delete(_session_id_for_current_user())
                 if agent is not None:
-                    agent.clear_history()
+                    async with _get_chat_lock():
+                        agent.clear_history()
                 await websocket.send_json({"type": "response", "content": "Chat history cleared. Agent is still active with all skills and memory intact."})
+                continue
+
+            if agent is None:
+                await websocket.send_json({
+                    "type": "error",
+                    "content": "LLM provider is not configured yet. Go to the Config tab and set your API key, then save.",
+                })
+                continue
+
+            if message.startswith("/compact"):
+                hint = message[len("/compact"):].strip() or None
+                loop = asyncio.get_running_loop()
+                async with _get_chat_lock():
+                    result = await loop.run_in_executor(
+                        None, lambda: agent.compact(instruction=hint)
+                    )
+                await websocket.send_json({"type": "response", "content": result})
                 continue
 
             lock = _get_chat_lock()
@@ -1736,29 +1784,29 @@ async def _ws_chat(websocket: WebSocket):
                         except Exception:
                             break
 
-                # Build multimodal input — combine any queued images (from
-                # earlier image-only turns) with the new turn's content.
-                queued = agent.consume_attachments()
-                attachments = list(queued)
-                if image_data:
-                    attachments.append(
-                        {"type": "image_url", "image_url": {"url": image_data}}
-                    )
-
-                if attachments:
-                    chat_input = [
-                        {"type": "text", "text": message or "What is in this image?"},
-                        *attachments,
-                    ]
-                else:
-                    chat_input = message or ""
-
                 is_companion = bool(
                     getattr(agent, "soul_instruction", "") or getattr(agent, "persona_instruction", "")
                 )
                 use_burst_pacing = is_companion and config.web_burst_pacing()
 
                 async with lock:
+                    # Build multimodal input — combine any queued images (from
+                    # earlier image-only turns) with the new turn's content.
+                    queued = agent.consume_attachments()
+                    attachments = list(queued)
+                    if image_data:
+                        attachments.append(
+                            {"type": "image_url", "image_url": {"url": image_data}}
+                        )
+
+                    if attachments:
+                        chat_input = [
+                            {"type": "text", "text": message or "What is in this image?"},
+                            *attachments,
+                        ]
+                    else:
+                        chat_input = message or ""
+
                     stream_task = asyncio.create_task(_stream_tokens()) if not use_burst_pacing else None
                     try:
                         # contextvars (the timezone binding) don't

@@ -359,7 +359,7 @@ def resolve_edge_voice(text: str = "") -> str:
     if explicit:
         return explicit
     lang = (config.get_str("agent", "language", default="") or "").strip().lower()
-    if is_thai_text(text) or lang == "th":
+    if is_thai_text(text) or lang.startswith("th"):
         gender = (config.get_str("companion", "gender", default="female") or "female").strip().lower()
         if gender in ("male", "boyfriend", "m", "ผู้ชาย", "แฟนหนุ่ม"):
             return _DEFAULT_EDGE_THAI_MALE

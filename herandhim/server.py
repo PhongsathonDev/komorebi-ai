@@ -191,7 +191,47 @@ def _ensure_runtime(provider: LLMProvider):
     return session_manager, scheduler, proactive, selfie_sched
 
 
-def reload_runtime_settings(provider: LLMProvider | None = None) -> dict:
+def invalidate_sessions() -> int:
+    """Drop in-memory SessionManager agents (preserving Markdown files on disk)."""
+    if _session_manager is None:
+        return 0
+    sids = list(_session_manager.list_sessions())
+    for sid in sids:
+        _session_manager.remove(sid)
+    return len(sids)
+
+
+def reload_sessions_identity(*, reload_memory_index: bool = False) -> int:
+    """Refresh soul/persona/tools (and optional memory index) on active SessionManager agents."""
+    if _session_manager is None:
+        return 0
+    from .core.agent import _load_text_dir_or_file
+
+    home = config.HERANDHIM_HOME
+    soul = _load_text_dir_or_file(str(home / "context" / "soul"), label="Soul")
+    persona = _load_text_dir_or_file(str(home / "context" / "persona"), label="Persona")
+    tools_notes = _load_text_dir_or_file(str(home / "context" / "tools"), label="Tools")
+    count = 0
+    for sid in list(_session_manager.list_sessions()):
+        agent = _session_manager.get(sid)
+        if agent is None:
+            continue
+        agent.soul_instruction = soul
+        agent.persona_instruction = persona
+        agent.tools_notes = tools_notes
+        agent._needs_onboarding = False
+        if reload_memory_index and hasattr(agent, "memory") and hasattr(agent.memory, "storage"):
+            agent.memory.storage._load()
+        agent._init_system_prompt()
+        count += 1
+    return count
+
+
+def reload_runtime_settings(
+    provider: LLMProvider | None = None,
+    *,
+    reset_sessions: bool = False,
+) -> dict:
     """Re-apply live config changes to in-memory session manager and schedulers."""
     global _active_provider
 
@@ -201,8 +241,8 @@ def reload_runtime_settings(provider: LLMProvider | None = None) -> dict:
             _session_manager.set_factory(
                 _make_agent_factory(provider, _session_manager._store or SessionStore(), _cron_scheduler, _shared_rag)
             )
-            for sid in list(_session_manager.list_sessions()):
-                _session_manager.remove(sid)
+    if provider is not None or reset_sessions:
+        invalidate_sessions()
 
     proactive_enabled = config.get_bool("proactive", "enabled", default=True)
     selfie_slots = 0

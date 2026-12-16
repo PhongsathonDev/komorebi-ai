@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass
@@ -28,7 +27,7 @@ from datetime import datetime
 from typing import Any
 
 from .. import timectx
-from ..jsonl_utils import atomic_write_json
+from ..jsonl_utils import atomic_write_json, file_signature, get_path_lock
 
 logger = logging.getLogger(__name__)
 
@@ -149,7 +148,8 @@ class SoulCrystallizationStore:
         self._dir = rel_dir
         os.makedirs(self._dir, exist_ok=True)
         self._path = os.path.join(self._dir, "soul_crystals.json")
-        self._lock = threading.Lock()
+        self._lock = get_path_lock(self._path)
+        self._loaded_sig: tuple[int, int] | None = None
         self._crystals: list[SoulCrystal] = []
         self._candidates: list[CrystalCandidate] = []
         self._turns_since_review: int = 0
@@ -184,6 +184,11 @@ class SoulCrystallizationStore:
             self._candidates = []
             self._turns_since_review = 0
             self._last_review_ts = 0.0
+        self._loaded_sig = file_signature(self._path)
+
+    def _sync_from_disk_locked(self) -> None:
+        if file_signature(self._path) != self._loaded_sig:
+            self._load()
 
     def _save_locked(self) -> None:
         os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
@@ -194,6 +199,7 @@ class SoulCrystallizationStore:
             "crystals": [c.to_dict() for c in self._crystals],
         }
         atomic_write_json(self._path, payload)
+        self._loaded_sig = file_signature(self._path)
 
     # ── Candidate Queue & Review Cadence ─────────────────────────────────────
 
@@ -220,6 +226,7 @@ class SoulCrystallizationStore:
         norm_m = _norm_text(clean_moment)
 
         with self._lock:
+            self._sync_from_disk_locked()
             # Skip if already crystallized (active) or queued with same moment
             for existing in self._crystals:
                 if existing.status == "active" and _norm_text(existing.moment) == norm_m:
@@ -247,6 +254,7 @@ class SoulCrystallizationStore:
 
     def record_turn(self) -> int:
         with self._lock:
+            self._sync_from_disk_locked()
             self._turns_since_review += 1
             self._save_locked()
             return self._turns_since_review
@@ -254,6 +262,7 @@ class SoulCrystallizationStore:
     def should_run_review(self, *, now_ts: float | None = None) -> bool:
         cur = time.time() if now_ts is None else float(now_ts)
         with self._lock:
+            self._sync_from_disk_locked()
             if not self._candidates:
                 return False
             if self._turns_since_review >= REVIEW_MIN_TURNS:
@@ -345,6 +354,7 @@ class SoulCrystallizationStore:
             return []
 
         with self._lock:
+            self._sync_from_disk_locked()
             candidates = list(self._candidates)
         if not candidates:
             return []
@@ -354,6 +364,7 @@ class SoulCrystallizationStore:
         promoted: list[SoulCrystal] = []
 
         with self._lock:
+            self._sync_from_disk_locked()
             cand_by_id = {c.id: c for c in self._candidates}
             if llm_kept is not None:
                 for item in llm_kept[:max_promote]:
@@ -415,6 +426,7 @@ class SoulCrystallizationStore:
             return None
         cur_iso = (now or timectx.now_in_bot_tz()).isoformat(timespec="seconds")
         with self._lock:
+            self._sync_from_disk_locked()
             c = self._promote_locked(
                 clean_moment,
                 clean_why,
@@ -435,6 +447,7 @@ class SoulCrystallizationStore:
         """Soft-revoke a crystal while preserving its record in history."""
         cur_iso = (now or timectx.now_in_bot_tz()).isoformat(timespec="seconds")
         with self._lock:
+            self._sync_from_disk_locked()
             for c in self._crystals:
                 if c.id == crystal_id and c.status == "active":
                     c.status = "revoked"
@@ -448,6 +461,7 @@ class SoulCrystallizationStore:
 
     def list_active(self) -> list[SoulCrystal]:
         with self._lock:
+            self._sync_from_disk_locked()
             return [
                 SoulCrystal.from_dict(c.to_dict())  # type: ignore[misc]
                 for c in self._crystals
@@ -456,6 +470,7 @@ class SoulCrystallizationStore:
 
     def list_all(self) -> list[SoulCrystal]:
         with self._lock:
+            self._sync_from_disk_locked()
             return [
                 SoulCrystal.from_dict(c.to_dict())  # type: ignore[misc]
                 for c in self._crystals
@@ -463,6 +478,7 @@ class SoulCrystallizationStore:
 
     def list_candidates(self) -> list[CrystalCandidate]:
         with self._lock:
+            self._sync_from_disk_locked()
             return [
                 CrystalCandidate.from_dict(c.to_dict())  # type: ignore[misc]
                 for c in self._candidates

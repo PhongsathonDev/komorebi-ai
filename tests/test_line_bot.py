@@ -193,7 +193,10 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
                 "message": {"id": "m1", "type": "text", "text": "คิดถึงจัง"},
             }]
         }
-        with patch("herandhim.channels.line_bot.reply_delay", return_value=0.0):
+        with (
+            patch("herandhim.channels.line_bot.reply_delay", return_value=0.0),
+            patch("herandhim.channels.line_bot.pick_line_sticker", return_value=None),
+        ):
             await bot.handle_webhook_payload(payload)
             await asyncio.sleep(0)
 
@@ -383,7 +386,10 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
                     "message": {"id": "txt_cap", "type": "text", "text": "กินข้าวร้านนี้อร่อยมาก"},
                 }]
             })
-            await asyncio.sleep(0.2)
+            for _ in range(40):
+                if any(r.get("replyToken") for r in replies):
+                    break
+                await asyncio.sleep(0.05)
 
         inputs = self.agents["line:Udeb"].received_inputs
         self.assertEqual(len(inputs), 1)
@@ -432,7 +438,10 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
                     },
                 ]
             })
-            await asyncio.sleep(0.15)
+            for _ in range(40):
+                if any(r.get("replyToken") for r in replies):
+                    break
+                await asyncio.sleep(0.05)
 
         inputs = self.agents["line:Uburst"].received_inputs
         self.assertEqual(len(inputs), 1)

@@ -25,12 +25,11 @@ import json
 import logging
 import os
 import re
-import threading
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from .jsonl_utils import atomic_write_json
+from .jsonl_utils import atomic_write_json, file_signature, get_path_lock
 
 logger = logging.getLogger(__name__)
 
@@ -253,7 +252,8 @@ class AttunementStore:
         self._dir = affect_dir
         os.makedirs(self._dir, exist_ok=True)
         self._path = os.path.join(self._dir, "attunement.json")
-        self._lock = threading.Lock()
+        self._lock = get_path_lock(self._path)
+        self._loaded_sig: tuple[int, int] | None = None
         self._current_read = CurrentRead()
         self._patterns: dict[str, LearnedPattern] = {}
         self._load()
@@ -281,6 +281,11 @@ class AttunementStore:
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             self._current_read = CurrentRead()
             self._patterns = {}
+        self._loaded_sig = file_signature(self._path)
+
+    def _sync_from_disk_locked(self) -> None:
+        if file_signature(self._path) != self._loaded_sig:
+            self._load()
 
     def _save_locked(self) -> None:
         os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
@@ -304,11 +309,13 @@ class AttunementStore:
             "patterns": [p.to_dict() for p in self._patterns.values()],
         }
         atomic_write_json(self._path, payload)
+        self._loaded_sig = file_signature(self._path)
 
     # ── CurrentRead API ──────────────────────────────────────────────────────
 
     def get_current_read(self) -> CurrentRead:
         with self._lock:
+            self._sync_from_disk_locked()
             return CurrentRead.from_dict(self._current_read.to_dict())
 
     def update_current_read(
@@ -319,6 +326,7 @@ class AttunementStore:
     ) -> CurrentRead:
         cur = time.time() if now_ts is None else float(now_ts)
         with self._lock:
+            self._sync_from_disk_locked()
             tone = str(read_data.get("tone") or "").strip()[:48]
             cadence = str(read_data.get("cadence") or "").strip()[:48]
             emotion = str(read_data.get("emotion") or "").strip()[:48]
@@ -362,6 +370,7 @@ class AttunementStore:
         pid = f"{cat}:{norm_key}"
 
         with self._lock:
+            self._sync_from_disk_locked()
             pat = self._patterns.get(pid)
             if pat is None:
                 pat = LearnedPattern(
@@ -416,6 +425,7 @@ class AttunementStore:
         """Explicitly mark a pattern as falsified (optionally attaching a quote)."""
         cur = time.time() if now_ts is None else float(now_ts)
         with self._lock:
+            self._sync_from_disk_locked()
             pat = self._patterns.get(pattern_id)
             if pat is None:
                 return False
@@ -435,6 +445,7 @@ class AttunementStore:
         category: str | None = None,
     ) -> list[LearnedPattern]:
         with self._lock:
+            self._sync_from_disk_locked()
             out = []
             for p in self._patterns.values():
                 if maturity and p.maturity != maturity:
@@ -458,6 +469,7 @@ class AttunementStore:
         cur = time.time() if now_ts is None else float(now_ts)
         cooldown_sec = max(0.0, float(cooldown_hours)) * 3600.0
         with self._lock:
+            self._sync_from_disk_locked()
             eligible: list[LearnedPattern] = []
             for p in self._patterns.values():
                 if p.maturity not in ("known", "forming"):
@@ -479,6 +491,7 @@ class AttunementStore:
         cur = time.time() if now_ts is None else float(now_ts)
         changed = False
         with self._lock:
+            self._sync_from_disk_locked()
             for pid in pattern_ids:
                 pat = self._patterns.get(pid)
                 if pat is not None:

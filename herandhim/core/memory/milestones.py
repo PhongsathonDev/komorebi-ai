@@ -9,11 +9,10 @@ from __future__ import annotations
 import json
 import logging
 import os
-import threading
 from datetime import date, datetime
 from typing import Any
 
-from ..jsonl_utils import atomic_write_json
+from ..jsonl_utils import atomic_write_json, file_signature, get_path_lock
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +46,8 @@ class MilestoneManager:
         os.makedirs(self._data_dir, exist_ok=True)
         self._path = os.path.join(self._data_dir, "milestones.json")
         self._data: dict[str, Any] = {}
-        self._lock = threading.RLock()
+        self._lock = get_path_lock(self._path)
+        self._loaded_sig: tuple[int, int] | None = None
         self._load()
 
     # ── Persistence ───────────────────────────────────────────────────────────
@@ -73,11 +73,17 @@ class MilestoneManager:
             self._data = {**defaults, **loaded}
         except (OSError, json.JSONDecodeError, ValueError):
             self._data = defaults
+        self._loaded_sig = file_signature(self._path)
+
+    def _sync_from_disk_locked(self) -> None:
+        if file_signature(self._path) != self._loaded_sig:
+            self._load()
 
     def _save(self) -> None:
         """Atomic write."""
         with self._lock:
             atomic_write_json(self._path, self._data, trailing_newline=False)
+            self._loaded_sig = file_signature(self._path)
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -99,6 +105,7 @@ class MilestoneManager:
         *force_date* can be an ISO date string or None (uses today).
         """
         with self._lock:
+            self._sync_from_disk_locked()
             if self._data.get("first_chat_date"):
                 return
             self._data["first_chat_date"] = force_date or date.today().isoformat()
@@ -107,6 +114,7 @@ class MilestoneManager:
     def set_dating_anniversary(self, anniversary_date: str | None = None) -> str:
         """Record the date the relationship officially became dating (once)."""
         with self._lock:
+            self._sync_from_disk_locked()
             if not self._data.get("dating_anniversary"):
                 self._data["dating_anniversary"] = anniversary_date or date.today().isoformat()
                 self._data.setdefault("triggered_milestones", [])
@@ -118,6 +126,7 @@ class MilestoneManager:
     def set_deep_emotion_detected(self) -> None:
         """Mark that the user has shared deep emotions for the first time."""
         with self._lock:
+            self._sync_from_disk_locked()
             if not self._data.get("deep_emotion_detected"):
                 self._data["deep_emotion_detected"] = True
                 self._data.setdefault("triggered_milestones", [])
@@ -136,6 +145,7 @@ class MilestoneManager:
         Returns a list of milestone message strings (empty if none).
         """
         with self._lock:
+            self._sync_from_disk_locked()
             triggered: list[str] = []
             days = self._days_since_first()
 
@@ -210,7 +220,10 @@ class MilestoneManager:
         is_th = _lang.is_thai()
 
         # Check official dating anniversary first (independent of first_chat_date)
-        anniv_raw = self._data.get("dating_anniversary")
+        with self._lock:
+            self._sync_from_disk_locked()
+            anniv_raw = self._data.get("dating_anniversary")
+            days = self._days_since_first()
         if anniv_raw:
             try:
                 anniv_d = datetime.strptime(anniv_raw, "%Y-%m-%d").date()
@@ -225,6 +238,7 @@ class MilestoneManager:
             except (ValueError, TypeError):
                 pass
 
+        days = self._days_since_first()
         days = self._days_since_first()
         if days is None:
             return False, ""
@@ -266,6 +280,7 @@ class MilestoneManager:
 
         # Check official dating anniversary first
         with self._lock:
+            self._sync_from_disk_locked()
             anniv_raw = self._data.get("dating_anniversary")
             days = self._days_since_first()
         if anniv_raw:
@@ -281,6 +296,7 @@ class MilestoneManager:
                     return f"ครบรอบเป็นแฟน {years} ปี" if is_th else (f"恋爱{years}周年" if is_cn else f"{years}-year dating anniversary")
             except (ValueError, TypeError):
                 pass
+        days = self._days_since_first()
         if days is None:
             if is_cn:
                 return "正在认识中..."
@@ -323,6 +339,7 @@ class MilestoneManager:
     def get_data(self) -> dict[str, Any]:
         """Return raw data dict."""
         with self._lock:
+            self._sync_from_disk_locked()
             return dict(self._data)
 
 

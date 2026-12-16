@@ -367,6 +367,7 @@ class LineBot:
         self._burst_mode = resolved_mode if resolved_mode in ("economy", "realistic") else "economy"
         self._pending_images: dict[str, dict[str, Any]] = {}
         self._pending_texts: dict[str, dict[str, Any]] = {}
+        self._rt_seq: int = 0
         self._http_client = http_client
         self._owns_client = http_client is None
         self.quota = quota or LinePushQuota(monthly_cap=monthly_push_cap)
@@ -542,8 +543,11 @@ class LineBot:
             if converted:
                 audio_data = converted
                 audio_fmt = "m4a"
-            elif audio_fmt == "wav":
-                logger.warning("[LINE] TTS produced WAV and ffmpeg is missing; falling back to text")
+            else:
+                logger.warning(
+                    "[LINE] TTS produced %s and m4a conversion failed; falling back to text",
+                    audio_fmt.upper(),
+                )
                 return False
 
         mime = _infer_audio_mime(audio_fmt)
@@ -708,12 +712,13 @@ class LineBot:
                 stage = "just_met"
             if not isinstance(stage, str):
                 stage = "just_met"
+            from ..core import timectx as _timectx
             greeting = build_first_greeting(
                 stage=stage,
                 bot_name=config.get_str("companion", "companionName", default=""),
                 user_name=config.get_str("companion", "userName", default=""),
                 is_thai=is_th,
-                bot_hour=datetime.now().hour,
+                bot_hour=_timectx.now_in_bot_tz().hour,
             )
             starters = build_starter_chips(stage, is_thai=is_th)
 
@@ -1025,25 +1030,40 @@ class LineBot:
 
         return transcript
 
-    def _pop_pending_images(self, target_id: str) -> tuple[list[dict[str, Any]], str | None]:
+    def _next_rt_seq(self) -> int:
+        self._rt_seq += 1
+        return self._rt_seq
+
+    @staticmethod
+    def _pick_latest_reply_token(
+        rt_a: str | None,
+        seq_a: int,
+        rt_b: str | None,
+        seq_b: int,
+    ) -> str | None:
+        if rt_a and rt_b:
+            return rt_a if seq_a >= seq_b else rt_b
+        return rt_a or rt_b
+
+    def _pop_pending_images(self, target_id: str) -> tuple[list[dict[str, Any]], str | None, int]:
         """Pop any debounced inbound images for *target_id* and cancel their timer."""
         buf = self._pending_images.pop(target_id, None)
         if not buf:
-            return [], None
+            return [], None, 0
         task = buf.get("task")
         if task is not None and not task.done():
             task.cancel()
-        return list(buf.get("images") or []), buf.get("reply_token")
+        return list(buf.get("images") or []), buf.get("reply_token"), int(buf.get("rt_seq") or 0)
 
-    def _pop_pending_texts(self, target_id: str) -> tuple[list[str], str | None]:
+    def _pop_pending_texts(self, target_id: str) -> tuple[list[str], str | None, int]:
         """Pop any debounced inbound text bubbles for *target_id* and cancel their timer."""
         buf = self._pending_texts.pop(target_id, None)
         if not buf:
-            return [], None
+            return [], None, 0
         task = buf.get("task")
         if task is not None and not task.done():
             task.cancel()
-        return list(buf.get("texts") or []), buf.get("reply_token")
+        return list(buf.get("texts") or []), buf.get("reply_token"), int(buf.get("rt_seq") or 0)
 
     async def _delayed_image_flush(self, target_id: str) -> None:
         """Flush buffered images after the debounce window if no caption arrived."""
@@ -1055,12 +1075,18 @@ class LineBot:
         buf = self._pending_images.pop(target_id, None)
         if not buf:
             return
-        buffered_texts, text_rt = self._pop_pending_texts(target_id)
+        buffered_texts, text_rt, text_seq = self._pop_pending_texts(target_id)
+        latest_rt = self._pick_latest_reply_token(
+            buf.get("reply_token"),
+            int(buf.get("rt_seq") or 0),
+            text_rt,
+            text_seq,
+        )
         await self._process_turn(
             target_id=target_id,
             user_id=buf.get("user_id", ""),
             source_type=buf.get("source_type", "user"),
-            reply_token=buf.get("reply_token") or text_rt,
+            reply_token=latest_rt,
             user_text="\n".join(buffered_texts),
             image_parts=list(buf.get("images") or []),
             has_voice=False,
@@ -1076,12 +1102,18 @@ class LineBot:
         buf = self._pending_texts.pop(target_id, None)
         if not buf:
             return
-        buffered_imgs, img_rt = self._pop_pending_images(target_id)
+        buffered_imgs, img_rt, img_seq = self._pop_pending_images(target_id)
+        latest_rt = self._pick_latest_reply_token(
+            buf.get("reply_token"),
+            int(buf.get("rt_seq") or 0),
+            img_rt,
+            img_seq,
+        )
         await self._process_turn(
             target_id=target_id,
             user_id=buf.get("user_id", ""),
             source_type=buf.get("source_type", "user"),
-            reply_token=buf.get("reply_token") or img_rt,
+            reply_token=latest_rt,
             user_text="\n".join(buf.get("texts") or []),
             image_parts=buffered_imgs,
             has_voice=False,
@@ -1137,14 +1169,16 @@ class LineBot:
             if self._image_debounce_sec > 0:
                 buf = self._pending_images.get(target_id)
                 if buf is None:
-                    buf = {"images": [], "reply_token": reply_token, "user_id": user_id,
+                    buf = {"images": [], "reply_token": reply_token, "rt_seq": 0, "user_id": user_id,
                            "source_type": source_type, "task": None}
                     self._pending_images[target_id] = buf
                 prev_task = buf.get("task")
                 if prev_task is not None and not prev_task.done():
                     prev_task.cancel()
                 buf["images"].append(image_part)
-                buf["reply_token"] = reply_token or buf.get("reply_token")
+                if reply_token:
+                    buf["reply_token"] = reply_token
+                    buf["rt_seq"] = self._next_rt_seq()
                 buf["user_id"] = user_id or buf.get("user_id", "")
                 buf["source_type"] = source_type
                 buf["task"] = asyncio.create_task(self._delayed_image_flush(target_id))
@@ -1176,6 +1210,7 @@ class LineBot:
                 buf = {
                     "texts": [],
                     "reply_token": reply_token,
+                    "rt_seq": 0,
                     "user_id": user_id,
                     "source_type": source_type,
                     "task": None,
@@ -1187,18 +1222,25 @@ class LineBot:
             buf["texts"].append(user_text)
             if reply_token:
                 buf["reply_token"] = reply_token
+                buf["rt_seq"] = self._next_rt_seq()
             buf["user_id"] = user_id or buf.get("user_id", "")
             buf["source_type"] = source_type
             buf["task"] = asyncio.create_task(self._delayed_text_flush(target_id))
             return
 
-        buffered_texts, text_rt = self._pop_pending_texts(target_id)
+        buffered_texts, text_rt, text_seq = self._pop_pending_texts(target_id)
         if buffered_texts:
             user_text = "\n".join(buffered_texts + ([user_text] if user_text else []))
 
-        buffered_imgs, buffered_rt = self._pop_pending_images(target_id)
+        buffered_imgs, buffered_rt, img_seq = self._pop_pending_images(target_id)
         combined_images = buffered_imgs + image_parts
-        effective_reply_token = reply_token or text_rt or buffered_rt
+        cur_seq = self._next_rt_seq() if reply_token else 0
+        effective_reply_token = self._pick_latest_reply_token(
+            reply_token,
+            cur_seq,
+            self._pick_latest_reply_token(text_rt, text_seq, buffered_rt, img_seq),
+            max(text_seq, img_seq),
+        )
 
         await self._process_turn(
             target_id=target_id,
@@ -1227,42 +1269,9 @@ class LineBot:
             getattr(agent, "soul_instruction", "") or getattr(agent, "persona_instruction", "")
         )
 
-        if is_companion:
-            now_ts = time.time()
-            prev_ts = self._last_seen.get(target_id)
-            self._last_seen[target_id] = now_ts
-            gap_note = ""
-            if prev_ts:
-                mins = (now_ts - prev_ts) / 60.0
-                if mins >= 20:
-                    gap_note = humanize_gap(mins)
-            agent._gap_note = gap_note
-            from ..core import proactive_state as _pstate
-            agent._ignored_count = _pstate.unanswered(sid)
-            _pstate.clear(sid)
-
         if is_companion and image_parts:
             for img_part in image_parts:
                 asyncio.create_task(self._remember_their_photo(agent, img_part))
-
-        queued = agent.consume_attachments() if hasattr(agent, "consume_attachments") else []
-        all_attachments = list(queued) + list(image_parts)
-
-        if all_attachments:
-            if is_companion:
-                placeholder = (
-                    "（ส่งรูปภาพมาให้ดู ช่วยดูแล้วตอบกลับอย่างเป็นธรรมชาติ）"
-                    if _is_thai()
-                    else "（I sent you a photo — take a look and respond naturally）"
-                )
-            else:
-                placeholder = "What's in this image?"
-            chat_input: Any = [
-                {"type": "text", "text": user_text or placeholder},
-                *all_attachments,
-            ]
-        else:
-            chat_input = user_text
 
         reply_in_kind = has_voice and self._line_reply_in_kind_mode() != "false"
 
@@ -1273,6 +1282,39 @@ class LineBot:
 
         try:
             async with self._sm.acquire(sid):
+                if is_companion:
+                    now_ts = time.time()
+                    prev_ts = self._last_seen.get(target_id)
+                    self._last_seen[target_id] = now_ts
+                    gap_note = ""
+                    if prev_ts:
+                        mins = (now_ts - prev_ts) / 60.0
+                        if mins >= 20:
+                            gap_note = humanize_gap(mins)
+                    agent._gap_note = gap_note
+                    from ..core import proactive_state as _pstate
+                    agent._ignored_count = _pstate.unanswered(sid)
+                    _pstate.clear(sid)
+
+                queued = agent.consume_attachments() if hasattr(agent, "consume_attachments") else []
+                all_attachments = list(queued) + list(image_parts)
+
+                if all_attachments:
+                    if is_companion:
+                        placeholder = (
+                            "（ส่งรูปภาพมาให้ดู ช่วยดูแล้วตอบกลับอย่างเป็นธรรมชาติ）"
+                            if _is_thai()
+                            else "（I sent you a photo — take a look and respond naturally）"
+                        )
+                    else:
+                        placeholder = "What's in this image?"
+                    chat_input: Any = [
+                        {"type": "text", "text": user_text or placeholder},
+                        *all_attachments,
+                    ]
+                else:
+                    chat_input = user_text
+
                 loop = asyncio.get_running_loop()
                 self._register_file_sender(loop, target_id)
                 reply = await loop.run_in_executor(None, agent.chat, chat_input)
@@ -1369,14 +1411,11 @@ class LineBot:
             if sticker:
                 msg_objs.append(sticker)
 
-        if (
-            is_companion
-            and self._burst_mode == "realistic"
-            and len(msg_objs) > 1
-            and self.quota.can_push(len(msg_objs) - 1)
-        ):
-            sent_first = await self._send_reply_or_push(target_id, reply_token, [msg_objs[0]])
-            if sent_first:
+        if is_companion and self._burst_mode == "realistic" and len(msg_objs) > 1:
+            replied_first = False
+            if reply_token and self.quota.can_push(len(msg_objs) - 1):
+                replied_first = await self.reply_messages(reply_token, [msg_objs[0]])
+            if replied_first:
                 for nxt in msg_objs[1:]:
                     nxt_len = len(str(nxt.get("text") or "")) if nxt.get("type") == "text" else 12
                     if source_type == "user" and user_id:
@@ -1389,6 +1428,33 @@ class LineBot:
                         estimate_typing_seconds(str(nxt.get("text") or "ok"), pace_multiplier=pace_mult)
                     )
                     await self.push_messages(target_id, [nxt])
+                return
+
+            # Reply token absent/expired: only push sequentially if full burst fits quota;
+            # otherwise collapse text into 1 bubble so nothing is dropped mid-sentence.
+            if self.quota.can_push(len(msg_objs)):
+                sent_first = await self.push_messages(target_id, [msg_objs[0]])
+                if sent_first:
+                    for nxt in msg_objs[1:]:
+                        nxt_len = len(str(nxt.get("text") or "")) if nxt.get("type") == "text" else 12
+                        if source_type == "user" and user_id:
+                            asyncio.create_task(
+                                self.show_loading_animation(
+                                    user_id, seconds=line_loading_seconds(nxt_len),
+                                )
+                            )
+                        await asyncio.sleep(
+                            estimate_typing_seconds(str(nxt.get("text") or "ok"), pace_multiplier=pace_mult)
+                        )
+                        await self.push_messages(target_id, [nxt])
+                return
+
+            text_parts = [m["text"] for m in msg_objs if m.get("type") == "text"]
+            sticker_msgs = [m for m in msg_objs if m.get("type") == "sticker"]
+            collapsed = [{"type": "text", "text": p} for p in balance_line_bubbles(text_parts, max_bubbles=1)]
+            if sticker_msgs and self.quota.can_push(len(collapsed) + 1):
+                collapsed.append(sticker_msgs[0])
+            await self.push_messages(target_id, collapsed)
             return
 
         if is_companion and len(msg_objs) > 4:

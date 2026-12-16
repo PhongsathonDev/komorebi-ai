@@ -141,6 +141,7 @@ def install_service(
             ["schtasks", "/Create", "/TN", task_name, "/XML", tmp_path, "/F"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=30,
         )
         if proc.returncode == 0:
@@ -166,6 +167,7 @@ def uninstall_service(task_name: str = DEFAULT_TASK_NAME) -> tuple[bool, str]:
             ["schtasks", "/Delete", "/TN", task_name, "/F"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=30,
         )
         if proc.returncode == 0:
@@ -185,6 +187,7 @@ def service_status(task_name: str = DEFAULT_TASK_NAME) -> dict[str, Any]:
             ["schtasks", "/Query", "/TN", task_name, "/FO", "LIST", "/V"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=30,
         )
         if proc.returncode != 0:

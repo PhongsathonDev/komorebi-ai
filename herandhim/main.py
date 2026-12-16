@@ -12,6 +12,7 @@ Subcommands
 
 import argparse
 import logging
+import os
 import sys
 
 from . import config
@@ -631,7 +632,21 @@ def _build_parser() -> argparse.ArgumentParser:
 
 # ── Entry point ──────────────────────────────────────────────────────────────
 
+def _configure_stdio() -> None:
+    """Ensure UTF-8 console output and safe fallback when pythonw.exe has None stdio."""
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        if stream is None:
+            setattr(sys, stream_name, open(os.devnull, "w", encoding="utf-8", errors="replace"))
+        elif hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main():
+    _configure_stdio()
     config.load()
 
     parser = _build_parser()

@@ -16,14 +16,13 @@ from __future__ import annotations
 import json
 import logging
 import os
-import threading
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
 from .. import timectx
-from ..jsonl_utils import atomic_write_json
+from ..jsonl_utils import atomic_write_json, file_signature, get_path_lock
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +122,8 @@ class NarrativeArcStore:
         self._dir = memory_dir
         os.makedirs(self._dir, exist_ok=True)
         self._path = os.path.join(self._dir, "narrative_arcs.json")
-        self._lock = threading.Lock()
+        self._lock = get_path_lock(self._path)
+        self._loaded_sig: tuple[int, int] | None = None
         self._arcs: list[NarrativeArc] = []
         self._load()
 
@@ -150,6 +150,11 @@ class NarrativeArcStore:
             self._arcs = parsed[-MAX_TOTAL_ARCS:]
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             self._arcs = []
+        self._loaded_sig = file_signature(self._path)
+
+    def _sync_from_disk_locked(self) -> None:
+        if file_signature(self._path) != self._loaded_sig:
+            self._load()
 
     def _save_locked(self) -> None:
         os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
@@ -161,6 +166,7 @@ class NarrativeArcStore:
             self._arcs = open_arcs + closed_arcs[-keep_closed:]
         payload = {"arcs": [a.to_dict() for a in self._arcs]}
         atomic_write_json(self._path, payload)
+        self._loaded_sig = file_signature(self._path)
 
     def _find_match_locked(
         self,
@@ -196,6 +202,7 @@ class NarrativeArcStore:
 
     def list_all(self, *, owner: str | None = None) -> list[NarrativeArc]:
         with self._lock:
+            self._sync_from_disk_locked()
             out = []
             for a in self._arcs:
                 if owner and a.owner != owner:
@@ -255,6 +262,7 @@ class NarrativeArcStore:
         clean_note = (stage_note or "").strip()[:200]
 
         with self._lock:
+            self._sync_from_disk_locked()
             existing = self._find_match_locked(title=clean_title, owner=clean_owner, prefer_open=True)
             if existing is not None and existing.status == "open":
                 if clean_note and clean_note != existing.stage_note:
@@ -307,6 +315,7 @@ class NarrativeArcStore:
         cur_iso = (now or timectx.now_in_bot_tz()).isoformat(timespec="seconds")
 
         with self._lock:
+            self._sync_from_disk_locked()
             target = self._find_match_locked(
                 arc_id=arc_id_or_title,
                 title=arc_id_or_title,
@@ -334,6 +343,7 @@ class NarrativeArcStore:
         cur_iso = (now or timectx.now_in_bot_tz()).isoformat(timespec="seconds")
 
         with self._lock:
+            self._sync_from_disk_locked()
             target = self._find_match_locked(
                 arc_id=arc_id_or_title,
                 title=arc_id_or_title,
@@ -359,6 +369,7 @@ class NarrativeArcStore:
         id_set = set(arc_ids)
         changed = False
         with self._lock:
+            self._sync_from_disk_locked()
             for a in self._arcs:
                 if a.id in id_set and not a.celebrated:
                     a.celebrated = True
