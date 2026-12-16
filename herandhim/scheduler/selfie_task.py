@@ -63,7 +63,17 @@ class SelfieScheduler:
                     cleaned.append(f"{int(hh):02d}:{int(mm):02d}")
         return cleaned or DEFAULT_SCHEDULE
 
+    def unregister(self) -> int:
+        """Remove all scheduled selfie jobs. Returns number of jobs removed."""
+        removed = 0
+        for job in list(self._scheduler.get_jobs()):
+            if getattr(job, "id", "").startswith("selfie_"):
+                self._scheduler.remove_job(job.id)
+                removed += 1
+        return removed
+
     def register(self) -> int:
+        self.unregister()
         if not is_enabled():
             logger.info("[SelfieScheduler] disabled (no Seedream key or selfie.enabled=false)")
             return 0
@@ -106,6 +116,8 @@ class SelfieScheduler:
         return self._sent_today >= cap
 
     async def _fire(self) -> None:
+        if not config.get_bool("selfie", "enabled", default=True):
+            return
         if self._daily_cap_reached():
             logger.info("[SelfieScheduler] daily cap reached, skipping")
             return

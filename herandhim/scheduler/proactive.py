@@ -562,6 +562,9 @@ class ProactiveMessenger:
         if channel == "telegram":
             self._running_tick = True
         try:
+            if not config.get_bool("proactive", "enabled", default=True):
+                return
+
             now = datetime.now()
             self._reset_if_new_day(now.date())
 
@@ -804,6 +807,35 @@ class ProactiveMessenger:
             "quiet=%02d:00–%02d:00, max=%d/day).",
             channel, lo, hi, q_start, q_end, self._max_daily(),
         )
+
+    def unregister(self, scheduler: AsyncIOScheduler, *, channel: str = "telegram") -> bool:
+        """Remove the every-5-minute tick job for *channel* if scheduled."""
+        job_id = "proactive_tick_line" if channel == "line" else "proactive_tick"
+        if scheduler.get_job(job_id) is None:
+            return False
+        scheduler.remove_job(job_id)
+        logger.info("[Proactive:%s] Unregistered (%s).", channel, job_id)
+        return True
+
+    def status(self) -> dict[str, Any]:
+        """Return current proactive configuration and today's per-channel counts."""
+        lo, hi = self._prob_range()
+        q_start, q_end = self._quiet_range()
+        counts: dict[str, int] = {}
+        if self._today == date.today():
+            counts = dict(self._today_counts)
+            tg_count = self._channel_count("telegram")
+            if tg_count > 0:
+                counts["telegram"] = tg_count
+        return {
+            "enabled": config.get_bool("proactive", "enabled", default=True),
+            "maxDaily": self._max_daily(),
+            "quietStart": q_start,
+            "quietEnd": q_end,
+            "probMin": lo,
+            "probMax": hi,
+            "todayCounts": counts,
+        }
 
 
 def get_proactive_chat_id() -> int | None:

@@ -533,6 +533,7 @@ async def _api_tool_connect(name: str, request: Request):
         return JSONResponse({"error": "that key looks too short"}, status_code=400)
 
     local_settings.set_integration(tool.name, {"api_key": api_key})
+    _reset_agent()
     return JSONResponse({"ok": True, "name": tool.name, "status": "activated"})
 
 
@@ -545,6 +546,7 @@ async def _api_tool_disconnect(name: str, request: Request):
         return JSONResponse({"error": "unknown tool"}, status_code=404)
 
     local_settings.set_integration(tool.name, None)
+    _reset_agent()
     return JSONResponse({"ok": True, "name": tool.name, "status": "not_connected"})
 
 
@@ -606,6 +608,11 @@ async def _api_setup_companion_save(request: Request):
 
 # ── REST API ──────────────────────────────────────────────────────────────────
 
+def _is_secret_key(key: str) -> bool:
+    """Return True if *key* names a credential/secret field."""
+    return any(s in key.lower() for s in ("apikey", "token", "secret", "password"))
+
+
 def _mask_secrets(obj: Any, _parent_key: str = "") -> Any:
     """Recursively mask values whose key contains 'apikey' or 'token'."""
     if isinstance(obj, dict):
@@ -613,8 +620,7 @@ def _mask_secrets(obj: Any, _parent_key: str = "") -> Any:
     if isinstance(obj, list):
         return [_mask_secrets(v) for v in obj]
     if isinstance(obj, str) and obj:
-        key_lower = _parent_key.lower()
-        if any(s in key_lower for s in ("apikey", "token", "secret", "password")):
+        if _is_secret_key(_parent_key):
             if len(obj) > 8:
                 return obj[:4] + "*" * (len(obj) - 8) + obj[-4:]
             return "****"
@@ -630,12 +636,21 @@ def _secret_keys_present(obj: Any, _parent_key: str = "") -> dict[str, str]:
             if isinstance(v, (dict, list)):
                 result.update(_secret_keys_present(v, full))
             elif isinstance(v, str) and v:
-                if any(s in k.lower() for s in ("apikey", "token", "secret", "password")):
+                if _is_secret_key(k):
                     result[full] = v
     return result
 
 
 _MASKED_PLACEHOLDER = "••••••••"
+
+
+def _runtime_settings_status() -> dict[str, Any]:
+    """Best-effort live runtime status for the web config UI."""
+    try:
+        from .. import server as _srv
+        return _srv.get_runtime_settings_status()
+    except Exception:
+        return {}
 
 
 async def _api_config_get():
@@ -651,6 +666,7 @@ async def _api_config_get():
         "configPath": str(cfg_path) if cfg_path else None,
         "providerReady": _provider is not None,
         "secretsSet": secrets_set,
+        "runtime": _runtime_settings_status(),
     }
 
 
@@ -670,37 +686,276 @@ def _deep_get_raw(d: dict, keys: list[str]) -> Any:
     return d
 
 
-async def _api_config_save(request: Request):
-    """Save new configuration to herandhim.json and hot-reload the provider.
+def _deep_merge_config(base: dict, patch: dict, _prefix: str = "") -> dict:
+    """Recursively merge *patch* into *base*, preserving existing secrets."""
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            _deep_merge_config(base[k], v, f"{_prefix}.{k}" if _prefix else k)
+        elif _is_secret_key(k):
+            if v is None or v == "" or v == _MASKED_PLACEHOLDER or "****" in str(v):
+                continue
+            base[k] = v
+        else:
+            base[k] = v
+    return base
 
-    Secret fields that arrive as the masked placeholder or empty string
-    are preserved from the existing config (not overwritten).
+
+def _clear_secret_paths(cfg: dict, paths: list[str]) -> None:
+    """Clear explicitly requested secret dotted-paths (safety-gated to secret keys)."""
+    for dotted in paths:
+        if not isinstance(dotted, str) or not dotted.strip():
+            continue
+        keys = [part for part in dotted.strip().split(".") if part]
+        if not keys or not _is_secret_key(keys[-1]):
+            continue
+        cur = cfg
+        for k in keys[:-1]:
+            cur = cur.get(k) if isinstance(cur, dict) else None
+            if cur is None:
+                break
+        if isinstance(cur, dict) and keys[-1] in cur:
+            cur[keys[-1]] = ""
+
+
+def _validate_int_field(
+    section: dict,
+    key: str,
+    label: str,
+    *,
+    min_val: int | None = None,
+    max_val: int | None = None,
+    allow_none: bool = False,
+) -> str | None:
+    if key not in section:
+        return None
+    val = section[key]
+    if val is None and allow_none:
+        return None
+    if isinstance(val, bool) or not isinstance(val, int):
+        try:
+            if isinstance(val, bool) or isinstance(val, float) and not val.is_integer():
+                return f"{label} must be an integer."
+            parsed = int(val)
+        except (TypeError, ValueError):
+            return f"{label} must be an integer."
+    else:
+        parsed = val
+    if min_val is not None and parsed < min_val:
+        return f"{label} must be >= {min_val}."
+    if max_val is not None and parsed > max_val:
+        return f"{label} must be <= {max_val}."
+    section[key] = parsed
+    return None
+
+
+def _validate_float_field(
+    section: dict,
+    key: str,
+    label: str,
+    *,
+    min_val: float | None = None,
+    max_val: float | None = None,
+) -> str | None:
+    if key not in section:
+        return None
+    val = section[key]
+    if isinstance(val, bool):
+        return f"{label} must be a number."
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError):
+        return f"{label} must be a number."
+    if min_val is not None and parsed < min_val:
+        return f"{label} must be >= {min_val}."
+    if max_val is not None and parsed > max_val:
+        return f"{label} must be <= {max_val}."
+    section[key] = parsed
+    return None
+
+
+def _validate_config_dict(cfg: dict) -> str | None:
+    """Validate numeric/format bounds on *cfg*. Returns error string or None."""
+    proactive = cfg.get("proactive")
+    if isinstance(proactive, dict):
+        for err in (
+            _validate_int_field(proactive, "quietStart", "proactive.quietStart", min_val=0, max_val=23),
+            _validate_int_field(proactive, "quietEnd", "proactive.quietEnd", min_val=0, max_val=23),
+            _validate_int_field(proactive, "maxDaily", "proactive.maxDaily", min_val=0),
+            _validate_float_field(proactive, "probMin", "proactive.probMin", min_val=0.0, max_val=1.0),
+            _validate_float_field(proactive, "probMax", "proactive.probMax", min_val=0.0, max_val=1.0),
+            _validate_int_field(proactive, "chatId", "proactive.chatId", allow_none=True),
+        ):
+            if err:
+                return err
+        if "probMin" in proactive and "probMax" in proactive:
+            if float(proactive["probMin"]) > float(proactive["probMax"]):
+                return "proactive.probMin must be <= proactive.probMax."
+
+    selfie = cfg.get("selfie")
+    if isinstance(selfie, dict):
+        for err in (
+            _validate_int_field(selfie, "maxDaily", "selfie.maxDaily", min_val=0),
+            _validate_float_field(selfie, "proactiveProbability", "selfie.proactiveProbability", min_val=0.0, max_val=1.0),
+            _validate_int_field(selfie, "chatId", "selfie.chatId", allow_none=True),
+        ):
+            if err:
+                return err
+        if "schedule" in selfie and selfie["schedule"] is not None:
+            sched = selfie["schedule"]
+            if not isinstance(sched, list):
+                return "selfie.schedule must be a list of HH:MM times."
+            normalized: list[str] = []
+            seen: set[str] = set()
+            for item in sched:
+                if not isinstance(item, str) or ":" not in item:
+                    return f"Invalid selfie.schedule time: {item!r} (expected HH:MM)."
+                hh_s, _, mm_s = item.strip().partition(":")
+                if not (hh_s.isdigit() and mm_s.isdigit()):
+                    return f"Invalid selfie.schedule time: {item!r} (expected HH:MM)."
+                hh, mm = int(hh_s), int(mm_s)
+                if not (0 <= hh <= 23 and 0 <= mm <= 59):
+                    return f"Invalid selfie.schedule time: {item!r} (hour 00–23, minute 00–59)."
+                slot = f"{hh:02d}:{mm:02d}"
+                if slot not in seen:
+                    seen.add(slot)
+                    normalized.append(slot)
+            selfie["schedule"] = normalized
+
+    memory = cfg.get("memory")
+    if isinstance(memory, dict):
+        for err in (
+            _validate_int_field(memory, "overnightHour", "memory.overnightHour", min_val=0, max_val=23),
+            _validate_int_field(memory, "overnightArchiveDays", "memory.overnightArchiveDays", min_val=0),
+        ):
+            if err:
+                return err
+
+    storage = cfg.get("storage")
+    if isinstance(storage, dict):
+        for err in (
+            _validate_int_field(storage, "eventsRetentionDays", "storage.eventsRetentionDays", min_val=0),
+            _validate_int_field(storage, "turnsRetentionDays", "storage.turnsRetentionDays", min_val=0),
+        ):
+            if err:
+                return err
+
+    concurrency = cfg.get("concurrency")
+    if isinstance(concurrency, dict):
+        err = _validate_int_field(concurrency, "maxAgents", "concurrency.maxAgents", min_val=1)
+        if err:
+            return err
+
+    heartbeat = cfg.get("heartbeat")
+    if isinstance(heartbeat, dict):
+        for err in (
+            _validate_int_field(heartbeat, "intervalSec", "heartbeat.intervalSec", min_val=5),
+            _validate_int_field(heartbeat, "alertChatId", "heartbeat.alertChatId", allow_none=True),
+        ):
+            if err:
+                return err
+
+    quota = cfg.get("quota")
+    if isinstance(quota, dict):
+        for err in (
+            _validate_int_field(quota, "diskMb", "quota.diskMb", min_val=0),
+            _validate_int_field(quota, "dailyMessages", "quota.dailyMessages", min_val=0),
+            _validate_int_field(quota, "dailyPhotos", "quota.dailyPhotos", min_val=0),
+        ):
+            if err:
+                return err
+
+    agent_cfg = cfg.get("agent")
+    if isinstance(agent_cfg, dict):
+        for err in (
+            _validate_int_field(agent_cfg, "autoCompactThreshold", "agent.autoCompactThreshold", min_val=0),
+            _validate_int_field(agent_cfg, "maxParallelSkills", "agent.maxParallelSkills", min_val=1),
+        ):
+            if err:
+                return err
+
+    channels = cfg.get("channels")
+    if isinstance(channels, dict):
+        tg = channels.get("telegram")
+        if isinstance(tg, dict):
+            err = _validate_int_field(
+                tg, "voiceReplyMaxChars", "channels.telegram.voiceReplyMaxChars", min_val=0,
+            )
+            if err:
+                return err
+            if "allowedUsers" in tg and tg["allowedUsers"] is not None:
+                if not isinstance(tg["allowedUsers"], list):
+                    return "channels.telegram.allowedUsers must be a list of integers."
+                parsed_users: list[int] = []
+                for u in tg["allowedUsers"]:
+                    if isinstance(u, bool):
+                        return "channels.telegram.allowedUsers entries must be integers."
+                    try:
+                        parsed_users.append(int(u))
+                    except (TypeError, ValueError):
+                        return f"Invalid Telegram user ID: {u!r}."
+                tg["allowedUsers"] = parsed_users
+
+        line = channels.get("line")
+        if isinstance(line, dict):
+            for err in (
+                _validate_float_field(line, "imageDebounceSec", "channels.line.imageDebounceSec", min_val=0.0),
+                _validate_int_field(line, "monthlyPushCap", "channels.line.monthlyPushCap", min_val=0),
+            ):
+                if err:
+                    return err
+
+    return None
+
+
+async def _api_config_save(request: Request):
+    """Save configuration to herandhim.json, validate, and hot-reload runtime.
+
+    Accepts either:
+      - ``{"patch": {...}, "clearSecrets": [...]}`` (deep-merged onto existing config)
+      - ``{"config": {...}}`` (legacy full-object save; preserves masked secrets)
     """
     global _provider
 
     try:
         body = await request.json()
-        new_config = body.get("config")
-        if not isinstance(new_config, dict):
-            return JSONResponse({"ok": False, "error": "Invalid config object."}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "Invalid JSON body."}, status_code=400)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
-    # Merge: for any secret field that is still the placeholder or empty,
-    # keep the original value from the current config.
     existing = config.as_dict()
-    existing_secrets = _secret_keys_present(existing)
-    for dotted_key, original_value in existing_secrets.items():
-        keys = dotted_key.split(".")
-        incoming = _deep_get_raw(new_config, keys)
-        if incoming is None or incoming == "" or incoming == _MASKED_PLACEHOLDER or "****" in str(incoming):
-            _deep_set(new_config, keys, original_value)
+    patch = body.get("patch")
+    clear_secrets = body.get("clearSecrets") or []
+    touched_telegram = False
+
+    if isinstance(patch, dict):
+        new_config = _deep_merge_config(copy.deepcopy(existing), patch)
+        if isinstance(clear_secrets, list):
+            _clear_secret_paths(new_config, clear_secrets)
+        touched_telegram = isinstance(patch.get("channels"), dict) and "telegram" in patch["channels"]
+    else:
+        new_config = body.get("config")
+        if not isinstance(new_config, dict):
+            return JSONResponse({"ok": False, "error": "Invalid config object."}, status_code=400)
+        # Merge: for any secret field that is still the placeholder or empty,
+        # keep the original value from the current config.
+        existing_secrets = _secret_keys_present(existing)
+        for dotted_key, original_value in existing_secrets.items():
+            keys = dotted_key.split(".")
+            incoming = _deep_get_raw(new_config, keys)
+            if incoming is None or incoming == "" or incoming == _MASKED_PLACEHOLDER or "****" in str(incoming):
+                _deep_set(new_config, keys, original_value)
+
+    validation_error = _validate_config_dict(new_config)
+    if validation_error:
+        return JSONResponse({"ok": False, "error": validation_error}, status_code=400)
 
     cfg_path = config.config_path()
     if cfg_path is None:
         cfg_path = config.HERANDHIM_HOME / "herandhim.json"
 
     try:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
         json_text = json.dumps(new_config, indent=2, ensure_ascii=False)
         cfg_path.write_text(json_text + "\n", encoding="utf-8")
     except Exception as exc:
@@ -718,13 +973,25 @@ async def _api_config_save(request: Request):
             logger.warning("[Web] Provider rebuild failed: %s", exc)
             _provider = None
 
+    if touched_telegram and any("telegram" in type(b).__name__.lower() for b in _active_bots):
+        await _stop_channel("telegram")
+
     channels_started = await _maybe_start_channels()
+
+    runtime_reloaded: dict[str, Any] = {}
+    try:
+        from .. import server as _srv
+        runtime_reloaded = _srv.reload_runtime_settings(provider=_provider)
+    except Exception as exc:
+        logger.warning("[Web] Runtime settings reload skipped/failed: %s", exc)
 
     return {
         "ok": True,
         "configPath": str(cfg_path),
         "providerReady": _provider is not None,
         "channelsStarted": channels_started,
+        "runtime": _runtime_settings_status(),
+        "reloaded": runtime_reloaded,
     }
 
 

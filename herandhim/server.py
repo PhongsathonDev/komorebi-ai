@@ -71,6 +71,7 @@ _session_manager: SessionManager | None = None
 _proactive_messenger: ProactiveMessenger | None = None
 _selfie_scheduler = None
 _active_provider = None
+_shared_rag = None
 _heartbeat_started = False
 
 
@@ -78,11 +79,24 @@ def get_global_scheduler():
     return _global_scheduler
 
 
+def _make_agent_factory(provider: LLMProvider, store: SessionStore, scheduler: CronScheduler, shared_rag):
+    def agent_factory(session_id: str) -> PersistentAgent:
+        return PersistentAgent(
+            provider=provider,
+            store=store,
+            session_id=session_id,
+            cron_manager=scheduler,
+            rag=shared_rag,
+            verbose=bool(config.get("agent", "verbose", default=False)),
+        )
+    return agent_factory
+
+
 def _ensure_runtime(provider: LLMProvider):
     """Lazily initialize the shared session manager, scheduler, RAG, planner,
     proactive messenger, and selfie scheduler once per daemon lifetime."""
     global _global_scheduler, _cron_scheduler, _session_manager
-    global _proactive_messenger, _selfie_scheduler, _active_provider
+    global _proactive_messenger, _selfie_scheduler, _active_provider, _shared_rag
 
     _active_provider = provider
     if (
@@ -118,17 +132,7 @@ def _ensure_runtime(provider: LLMProvider):
         except Exception as exc:
             logger.warning("[HerAndHim] Failed to create shared KnowledgeRAG: %s", exc)
 
-    def agent_factory(session_id: str) -> PersistentAgent:
-        return PersistentAgent(
-            provider=provider,
-            store=store,
-            session_id=session_id,
-            cron_manager=scheduler,
-            rag=_shared_rag,
-            verbose=False,
-        )
-
-    session_manager.set_factory(agent_factory)
+    session_manager.set_factory(_make_agent_factory(provider, store, scheduler, _shared_rag))
 
     register_daily_planner(scheduler._scheduler, provider)
 
@@ -158,6 +162,133 @@ def _ensure_runtime(provider: LLMProvider):
     _proactive_messenger = proactive
     _selfie_scheduler = selfie_sched
     return session_manager, scheduler, proactive, selfie_sched
+
+
+def reload_runtime_settings(provider: LLMProvider | None = None) -> dict:
+    """Re-apply live config changes to in-memory session manager and schedulers."""
+    global _active_provider
+
+    if provider is not None:
+        _active_provider = provider
+        if _session_manager is not None and _cron_scheduler is not None:
+            _session_manager.set_factory(
+                _make_agent_factory(provider, _session_manager._store or SessionStore(), _cron_scheduler, _shared_rag)
+            )
+            for sid in list(_session_manager.list_sessions()):
+                _session_manager.remove(sid)
+
+    proactive_enabled = config.get_bool("proactive", "enabled", default=True)
+    selfie_slots = 0
+    overnight_active = False
+
+    if _global_scheduler is not None:
+        if _proactive_messenger is not None:
+            tg_bot = getattr(_proactive_messenger, "_telegram_bot", None)
+            if tg_bot is not None:
+                if proactive_enabled:
+                    cid = get_proactive_chat_id()
+                    if cid:
+                        _proactive_messenger.register(_global_scheduler, cid, channel="telegram")
+                    else:
+                        _proactive_messenger.unregister(_global_scheduler, channel="telegram")
+                        tg_bot._on_chat_id_learned = lambda learned_cid: _proactive_messenger.register(
+                            _global_scheduler, learned_cid, channel="telegram"
+                        )
+                else:
+                    _proactive_messenger.unregister(_global_scheduler, channel="telegram")
+
+            line_bot = getattr(_proactive_messenger, "_line_bot", None)
+            if line_bot is not None:
+                if proactive_enabled:
+                    uid = get_proactive_line_user_id()
+                    if uid:
+                        _proactive_messenger.register(_global_scheduler, uid, channel="line")
+                    else:
+                        _proactive_messenger.unregister(_global_scheduler, channel="line")
+                        line_bot._on_user_id_learned = lambda learned_uid: _proactive_messenger.register(
+                            _global_scheduler, learned_uid, channel="line"
+                        )
+                else:
+                    _proactive_messenger.unregister(_global_scheduler, channel="line")
+
+        if _selfie_scheduler is not None:
+            selfie_slots = _selfie_scheduler.register()
+
+        try:
+            from .scheduler.overnight import register_overnight_consolidation
+            overnight_active = register_overnight_consolidation(
+                _global_scheduler, provider or _active_provider, _session_manager
+            )
+        except Exception as exc:
+            logger.warning("[HerAndHim] Overnight consolidation reload failed: %s", exc)
+
+    return {
+        "schedulerRunning": bool(_global_scheduler is not None),
+        "proactiveEnabled": proactive_enabled,
+        "selfieSlots": selfie_slots,
+        "overnightEnabled": overnight_active,
+    }
+
+
+def get_runtime_settings_status() -> dict:
+    """Return live status of proactive messaging, selfie scheduler, and overnight jobs."""
+    sched = _global_scheduler
+    proactive_enabled = config.get_bool("proactive", "enabled", default=True)
+    tg_chat_id = get_proactive_chat_id()
+    line_user_id = get_proactive_line_user_id()
+
+    tg_job_active = bool(sched is not None and sched.get_job("proactive_tick") is not None)
+    line_job_active = bool(sched is not None and sched.get_job("proactive_tick_line") is not None)
+    today_counts = {}
+    if _proactive_messenger is not None:
+        try:
+            today_counts = _proactive_messenger.status().get("todayCounts", {})
+        except Exception:
+            today_counts = {}
+
+    try:
+        from .core.image_gen.selfie import is_enabled as selfie_is_enabled
+        selfie_enabled = selfie_is_enabled()
+    except Exception:
+        selfie_enabled = config.get_bool("selfie", "enabled", default=True)
+
+    has_image_key = bool(config.get_str("skills", "seedream", "apiKey", env="ARK_API_KEY"))
+    active_slots: list[str] = []
+    if sched is not None:
+        active_slots = sorted(
+            job.id[len("selfie_"):]
+            for job in sched.get_jobs()
+            if getattr(job, "id", "").startswith("selfie_")
+        )
+
+    overnight_enabled = config.get_bool(
+        "memory", "overnightConsolidation",
+        env="HERANDHIM_MEMORY_OVERNIGHT_CONSOLIDATION", default=False,
+    )
+    overnight_job_active = bool(
+        sched is not None and sched.get_job("overnight_memory_consolidation") is not None
+    )
+
+    return {
+        "schedulerRunning": bool(sched is not None),
+        "proactive": {
+            "enabled": proactive_enabled,
+            "telegramJobActive": tg_job_active,
+            "lineJobActive": line_job_active,
+            "telegramChatId": tg_chat_id,
+            "lineUserId": line_user_id,
+            "todayCounts": today_counts,
+        },
+        "selfie": {
+            "enabled": selfie_enabled,
+            "hasImageKey": has_image_key,
+            "activeSlots": active_slots,
+        },
+        "overnight": {
+            "enabled": overnight_enabled,
+            "jobActive": overnight_job_active,
+        },
+    }
 
 
 async def start_telegram(

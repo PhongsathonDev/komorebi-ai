@@ -122,8 +122,27 @@ def set_line(
 
 # ── Integrations (Arsenal API-key tools) ────────────────────────────────────
 
+_INTEGRATION_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
+    "tavily": ("tavily", "apiKey"),
+    "deepgram": ("deepgram", "apiKey"),
+    "elevenlabs": ("elevenlabs", "apiKey"),
+    "openai_images": ("skills", "openai", "apiKey"),
+}
+
+
 def get_integrations() -> dict:
-    return config.get("integrations", default={}) or {}
+    raw = config.get("integrations", default={}) or {}
+    out = dict(raw)
+    for name, path in _INTEGRATION_CONFIG_PATHS.items():
+        entry = out.get(name)
+        if isinstance(entry, dict) and entry.get("api_key"):
+            continue
+        val = config.get_str(*path, default="").strip()
+        if val:
+            merged = dict(entry) if isinstance(entry, dict) else {}
+            merged["api_key"] = val
+            out[name] = merged
+    return out
 
 
 def set_integration(name: str, value: dict | None) -> None:
@@ -133,4 +152,22 @@ def set_integration(name: str, value: dict | None) -> None:
             integ.pop(name, None)
         else:
             integ[name] = value
+
+        cfg_path = _INTEGRATION_CONFIG_PATHS.get(name)
+        if cfg_path:
+            if value and value.get("api_key"):
+                cur = d
+                for k in cfg_path[:-1]:
+                    if not isinstance(cur.get(k), dict):
+                        cur[k] = {}
+                    cur = cur[k]
+                cur[cfg_path[-1]] = value["api_key"]
+            elif value is None:
+                cur = d
+                for k in cfg_path[:-1]:
+                    cur = cur.get(k) if isinstance(cur, dict) else None
+                    if cur is None:
+                        break
+                if isinstance(cur, dict) and cfg_path[-1] in cur:
+                    cur[cfg_path[-1]] = ""
     _write(_mut)

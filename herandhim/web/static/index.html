@@ -162,6 +162,66 @@
       transition: all .15s; cursor: pointer;
     }
     .btn-ghost:hover { background: #1e293b; color: #e2e8f0; border-color: #475569; }
+
+    .settings-subtab {
+      padding: .45rem 1rem; border-radius: 9999px; font-size: .8125rem; font-weight: 500;
+      color: #9ca3af; background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.06);
+      transition: all .15s ease; cursor: pointer;
+    }
+    .settings-subtab:hover { color: #f3e8ec; background: rgba(255,255,255,.07); }
+    .settings-subtab.active {
+      background: rgba(243,160,182,.16); color: #f7b8c6; border-color: rgba(243,160,182,.42);
+    }
+
+    .toggle-switch { position: relative; display: inline-flex; align-items: center; cursor: pointer; flex-shrink: 0; }
+    .toggle-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+    .toggle-track {
+      width: 2.5rem; height: 1.375rem; border-radius: 9999px;
+      background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.14);
+      position: relative; transition: background .2s ease, border-color .2s ease;
+    }
+    .toggle-thumb {
+      position: absolute; top: 2px; left: 2px; width: 1rem; height: 1rem; border-radius: 9999px;
+      background: #d1d5db; transition: transform .2s ease, background .2s ease;
+    }
+    .toggle-switch input:checked + .toggle-track {
+      background: linear-gradient(135deg, #ff9bb0 0%, #ffb59a 100%);
+      border-color: rgba(255,155,176,.7);
+    }
+    .toggle-switch input:checked + .toggle-track .toggle-thumb {
+      transform: translateX(1.125rem); background: #2b1620;
+    }
+    .toggle-switch input:focus-visible + .toggle-track {
+      box-shadow: 0 0 0 3px rgba(243,160,182,.25);
+    }
+    input[type="range"].brand-range { accent-color: #f3a0b6; }
+
+    .freq-card {
+      text-align: left; padding: .75rem .9rem; border-radius: .85rem;
+      background: rgba(255,255,255,.025); border: 1px solid rgba(255,255,255,.08);
+      transition: all .15s ease; cursor: pointer;
+    }
+    .freq-card:hover { background: rgba(255,255,255,.05); border-color: rgba(255,255,255,.16); }
+    .freq-card.active {
+      background: rgba(243,160,182,.13); border-color: rgba(243,160,182,.55);
+      box-shadow: 0 0 22px -6px rgba(243,160,182,.45);
+    }
+
+    .adv-toggle {
+      display: inline-flex; align-items: center; gap: .45rem;
+      padding: .42rem .9rem; border-radius: 9999px; font-size: .78rem; font-weight: 500;
+      background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.10); color: #9ca3af;
+      transition: all .15s ease; cursor: pointer;
+    }
+    .adv-toggle:hover { background: rgba(255,255,255,.08); color: #f3e8ec; }
+    .adv-toggle.active {
+      background: rgba(201,139,214,.16); border-color: rgba(201,139,214,.5); color: #e9d5ff;
+    }
+    .adv-badge {
+      display: inline-block; font-size: .65rem; text-transform: uppercase; letter-spacing: .08em;
+      padding: .15rem .5rem; border-radius: 9999px;
+      background: rgba(201,139,214,.14); color: #d8b4fe; border: 1px solid rgba(201,139,214,.3);
+    }
   </style>
 </head>
 <body class="h-full bg-surface-950 text-gray-300 overflow-hidden">
@@ -426,35 +486,699 @@
           </section>
         </div>
 
-        <!-- ═══ Settings Tab (companion + connections) ═══ -->
-        <div id="tab-settings" class="tab-content hidden p-6 lg:p-12 fade-in max-w-[960px] mx-auto w-full">
-          <div class="mb-7 flex items-start justify-between gap-4">
+        <!-- ═══ Settings Tab (companion + friendly runtime settings) ═══ -->
+        <div id="tab-settings" class="tab-content hidden p-6 lg:p-12 fade-in max-w-[960px] mx-auto w-full pb-12">
+          <div class="mb-6 flex flex-wrap items-start justify-between gap-4">
             <div>
-              <h2 class="text-3xl text-white">Your companion</h2>
-              <p class="text-[.95rem] text-gray-400 mt-1.5">How they look, talk, and care for you.</p>
+              <h2 class="text-3xl text-white">Settings</h2>
+              <p class="text-[.95rem] text-gray-400 mt-1.5">Adjust how your companion reaches out, speaks, and remembers.</p>
             </div>
-            <button id="persona-customize-btn" onclick="reopenSetupWizardForEdit()"
-                    class="hidden btn-love rounded-full px-4 py-2 text-sm items-center gap-2 shrink-0 inline-flex">
-              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 113 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>
-              Customize
-            </button>
+            <div class="flex items-center gap-2.5 shrink-0">
+              <button type="button" id="cfg-advanced-toggle" onclick="toggleAdvancedSettings()" class="hidden adv-toggle" title="Show or hide technical settings">
+                <span class="w-1.5 h-1.5 rounded-full bg-current"></span>
+                <span id="cfg-advanced-label">Advanced: Off</span>
+              </button>
+              <button id="persona-customize-btn" onclick="reopenSetupWizardForEdit()"
+                      class="hidden btn-love rounded-full px-4 py-2 text-sm items-center gap-2 shrink-0 inline-flex">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 113 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>
+                Customize
+              </button>
+            </div>
           </div>
 
-          <div id="persona-summary" class="text-sm text-gray-400">Loading…</div>
+          <!-- 4 intuitive sub-tabs -->
+          <div class="flex flex-wrap gap-2 mb-7 pb-4 border-b border-white/[.06]" role="tablist">
+            <button type="button" id="subtab-btn-companion" onclick="switchSettingsSubtab('companion')" class="settings-subtab active" role="tab">Companion</button>
+            <button type="button" id="subtab-btn-proactive" onclick="switchSettingsSubtab('proactive')" class="settings-subtab" role="tab">Messaging &amp; Selfies</button>
+            <button type="button" id="subtab-btn-models" onclick="switchSettingsSubtab('models')" class="settings-subtab" role="tab">AI &amp; Voice</button>
+            <button type="button" id="subtab-btn-preferences" onclick="switchSettingsSubtab('preferences')" class="settings-subtab" role="tab">Preferences</button>
+          </div>
 
-          <!-- The wizard covers the guided choices; these open the underlying
-               documents for anyone who wants to write her by hand. -->
-          <div id="identity-advanced" class="hidden mt-8 pt-6 border-t border-surface-700/50">
-            <h3 class="text-[.9375rem] font-semibold text-white">Write her yourself</h3>
-            <p class="text-[.85rem] text-gray-400 mt-1 mb-4">
-              Edit the documents she's built from. Changes apply on the next
-              <code class="text-brand-300">/clear</code>.
-            </p>
-            <div class="flex flex-wrap gap-2">
-              <button onclick="openIdentityEditor('soul')" class="btn-ghost text-sm">Soul</button>
-              <button onclick="openIdentityEditor('persona')" class="btn-ghost text-sm">Persona</button>
-              <button onclick="openIdentityEditor('tools')" class="btn-ghost text-sm">Tool notes</button>
-              <button onclick="openIdentityEditor('index')" class="btn-ghost text-sm">Memory index</button>
+          <!-- ── Sub-tab 1: Companion ── -->
+          <div id="settings-panel-companion" class="settings-panel">
+            <div id="persona-summary" class="text-sm text-gray-400">Loading…</div>
+
+            <!-- The wizard covers the guided choices; these open the underlying
+                 documents for anyone who wants to write her by hand. -->
+            <div id="identity-advanced" class="hidden mt-8 pt-6 border-t border-surface-700/50">
+              <h3 class="text-[.9375rem] font-semibold text-white">Write her yourself</h3>
+              <p class="text-[.85rem] text-gray-400 mt-1 mb-4">
+                Edit the documents she's built from. Changes apply on the next
+                <code class="text-brand-300">/clear</code>.
+              </p>
+              <div class="flex flex-wrap gap-2">
+                <button onclick="openIdentityEditor('soul')" class="btn-ghost text-sm">Soul</button>
+                <button onclick="openIdentityEditor('persona')" class="btn-ghost text-sm">Persona</button>
+                <button onclick="openIdentityEditor('tools')" class="btn-ghost text-sm">Tool notes</button>
+                <button onclick="openIdentityEditor('index')" class="btn-ghost text-sm">Memory index</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- ── Sub-tab 2: Messaging & Selfies ── -->
+          <div id="settings-panel-proactive" class="settings-panel hidden space-y-6">
+            <!-- Live Status Strip -->
+            <div id="cfg-runtime-strip" class="section-card flex flex-wrap items-center gap-2.5 text-xs">
+              <span class="text-gray-400">Loading live status…</span>
+            </div>
+
+            <!-- Reach Out First (Simple) -->
+            <div class="section-card space-y-5">
+              <div class="flex items-start justify-between gap-4">
+                <div>
+                  <h3 class="text-lg text-white">Reach Out First</h3>
+                  <p class="text-xs text-gray-400 mt-1">Let your companion start conversations on Telegram or LINE when you haven't texted yet.</p>
+                </div>
+                <label class="toggle-switch">
+                  <input id="cfg-proactive-enabled" type="checkbox" onchange="markSettingsDirty()">
+                  <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                </label>
+              </div>
+
+              <div>
+                <label class="block text-xs text-gray-400 mb-2">How often should they text you?</label>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <button type="button" data-preset="low" onclick="selectProactivePreset('low')" class="freq-card">
+                    <div class="text-sm font-medium text-white">Quiet</div>
+                    <div class="text-[.72rem] text-gray-400 mt-0.5">~1–2 / day</div>
+                  </button>
+                  <button type="button" data-preset="balanced" onclick="selectProactivePreset('balanced')" class="freq-card">
+                    <div class="text-sm font-medium text-white">Balanced</div>
+                    <div class="text-[.72rem] text-gray-400 mt-0.5">~2–5 / day · Default</div>
+                  </button>
+                  <button type="button" data-preset="high" onclick="selectProactivePreset('high')" class="freq-card">
+                    <div class="text-sm font-medium text-white">Chatty</div>
+                    <div class="text-[.72rem] text-gray-400 mt-0.5">~5–10 / day</div>
+                  </button>
+                  <button type="button" data-preset="frequent" onclick="selectProactivePreset('frequent')" class="freq-card">
+                    <div class="text-sm font-medium text-white">Very chatty</div>
+                    <div class="text-[.72rem] text-gray-400 mt-0.5">~10–18 / day</div>
+                  </button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Daily limit</label>
+                  <input id="cfg-proactive-maxDaily" type="number" min="0" step="1" class="input-field" oninput="markSettingsDirty()">
+                  <p class="text-[.6875rem] text-gray-500 mt-1">Stop after this many messages per day.</p>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Quiet hours — From</label>
+                  <select id="cfg-proactive-quietStart" class="input-field" onchange="markSettingsDirty()"></select>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Quiet hours — To</label>
+                  <select id="cfg-proactive-quietEnd" class="input-field" onchange="markSettingsDirty()"></select>
+                </div>
+              </div>
+              <p class="text-[.72rem] text-gray-500 -mt-2">No check-ins while you sleep. Overnight ranges like 23:00 → 07:00 work too.</p>
+            </div>
+
+            <!-- Daily Selfies (Simple) -->
+            <div class="section-card space-y-5">
+              <div class="flex items-start justify-between gap-4">
+                <div>
+                  <h3 class="text-lg text-white">Daily Selfies</h3>
+                  <p class="text-xs text-gray-400 mt-1">Automatically send photos at your chosen times, or surprise you along with a check-in.</p>
+                </div>
+                <label class="toggle-switch">
+                  <input id="cfg-selfie-enabled" type="checkbox" onchange="markSettingsDirty()">
+                  <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                </label>
+              </div>
+
+              <div>
+                <label class="block text-xs text-gray-400 mb-2">Daily schedule times (local time)</label>
+                <div id="cfg-selfie-slots" class="flex flex-wrap gap-2 mb-3"></div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <input id="cfg-selfie-new-time" type="time" value="12:00" class="input-field !w-auto">
+                  <button type="button" onclick="addSelfieSlot()" class="btn-ghost">+ Add time</button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Max selfies per day</label>
+                  <input id="cfg-selfie-maxDaily" type="number" min="0" step="1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <div class="flex items-center justify-between mb-1.5">
+                    <label class="text-xs text-gray-400">Surprise selfie with check-ins</label>
+                    <span id="cfg-selfie-prob-label" class="text-xs font-medium text-brand-300">15%</span>
+                  </div>
+                  <input id="cfg-selfie-proactiveProbability" type="range" min="0" max="100" step="1" class="w-full brand-range mt-2" oninput="onSelfieProbSlider()">
+                  <p class="text-[.6875rem] text-gray-500 mt-1">Chance to attach a selfie after a proactive text.</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Advanced Delivery & Probability -->
+            <div class="cfg-adv hidden section-card space-y-5">
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <h3 class="text-lg text-white">Delivery &amp; Probability Tuning</h3>
+                  <p class="text-xs text-gray-400 mt-1">Fine-tune exact 5-minute tick odds and override auto-detected chat IDs.</p>
+                </div>
+                <span class="adv-badge">Advanced</span>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Min probability / 5m tick</label>
+                  <input id="cfg-proactive-probMin" type="number" min="0" max="1" step="0.001" class="input-field" oninput="onProactiveProbInput()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Max probability / 5m tick</label>
+                  <input id="cfg-proactive-probMax" type="number" min="0" max="1" step="0.001" class="input-field" oninput="onProactiveProbInput()">
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-white/[.05]">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Proactive Telegram Chat ID override</label>
+                  <input id="cfg-proactive-chatId" type="text" placeholder="Auto-detected from first Telegram chat" class="input-field" oninput="markSettingsDirty()">
+                  <p id="cfg-proactive-tg-hint" class="text-[.6875rem] text-gray-500 mt-1"></p>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Proactive LINE User ID override</label>
+                  <input id="cfg-proactive-lineUserId" type="text" placeholder="Auto-captured from first LINE message" class="input-field" oninput="markSettingsDirty()">
+                  <p id="cfg-proactive-line-hint" class="text-[.6875rem] text-gray-500 mt-1"></p>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-white/[.05]">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Selfie model override</label>
+                  <input id="cfg-selfie-model" type="text" placeholder="Default image model" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Selfie Telegram Chat ID</label>
+                  <input id="cfg-selfie-chatId" type="text" placeholder="Inherits proactive Chat ID" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Selfie LINE User ID</label>
+                  <input id="cfg-selfie-lineUserId" type="text" placeholder="Inherits proactive User ID" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ── Sub-tab 3: AI & Voice ── -->
+          <div id="settings-panel-models" class="settings-panel hidden space-y-6">
+            <!-- Chat AI Model -->
+            <div class="section-card space-y-4">
+              <div>
+                <h3 class="text-lg text-white">Chat AI Model</h3>
+                <p class="text-xs text-gray-400 mt-1">Choose which AI powers conversations. Changes apply immediately after saving.</p>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">AI Provider</label>
+                  <select id="cfg-llm-provider" class="input-field" onchange="onLlmProviderChange()"></select>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Model</label>
+                  <input id="cfg-llm-model" type="text" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div id="cfg-llm-apikey-wrap">
+                  <div class="flex items-center justify-between mb-1.5">
+                    <label class="text-xs text-gray-400">API Key</label>
+                    <div class="flex items-center gap-2">
+                      <span id="cfg-llm-apikey-badge" class="text-[.6875rem] text-gray-500"></span>
+                      <button type="button" id="cfg-llm-apikey-clear" onclick="toggleClearSecret(this.dataset.secretPath)" data-secret-path="" class="hidden text-[.6875rem] text-red-400 hover:text-red-300">Clear</button>
+                    </div>
+                  </div>
+                  <input id="cfg-llm-apiKey" type="password" autocomplete="off" placeholder="Paste new API key to set/replace" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div id="cfg-llm-baseurl-wrap">
+                  <label class="block text-xs text-gray-400 mb-1.5">Base URL</label>
+                  <input id="cfg-llm-baseUrl" type="text" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+              <p id="cfg-llm-local-note" class="hidden text-xs text-emerald-300/80">Local provider selected — no API key needed.</p>
+            </div>
+
+            <!-- Voice Replies (Simple) -->
+            <div class="section-card space-y-4">
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 class="text-lg text-white">Voice Replies</h3>
+                  <p class="text-xs text-gray-400 mt-1">Decide when they reply with voice notes and which engine handles speech.</p>
+                </div>
+                <button type="button" onclick="switchTab('tools')" class="btn-ghost shrink-0">Manage API keys in Arsenal →</button>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Telegram voice replies</label>
+                  <select id="cfg-tg-replyInKindVoice" class="input-field" onchange="markSettingsDirty()">
+                    <option value="auto">Smart Auto (voice for normal replies)</option>
+                    <option value="true">Always voice when under length limit</option>
+                    <option value="false">Text only</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">LINE voice replies</label>
+                  <select id="cfg-line-replyInKindVoice" class="input-field" onchange="markSettingsDirty()">
+                    <option value="">Same as Telegram</option>
+                    <option value="auto">Smart Auto</option>
+                    <option value="true">Always voice</option>
+                    <option value="false">Text only</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Voice input (Listening)</label>
+                  <select id="cfg-stt-provider" class="input-field" onchange="markSettingsDirty()">
+                    <option value="auto">Auto (Deepgram if connected, else local)</option>
+                    <option value="deepgram">Deepgram Cloud (connect key in Arsenal)</option>
+                    <option value="local">Local on this PC (faster-whisper)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Voice output (Speaking)</label>
+                  <select id="cfg-tts-provider" class="input-field" onchange="markSettingsDirty()">
+                    <option value="auto">Auto (ElevenLabs if connected, else local)</option>
+                    <option value="elevenlabs">ElevenLabs Cloud (connect key in Arsenal)</option>
+                    <option value="local">Local on this PC (Piper / Kokoro)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <!-- Photo Engine (Selfies & Candids) -->
+            <div class="section-card space-y-4">
+              <div>
+                <h3 class="text-lg text-white">Photo Engine (Selfies &amp; Candids)</h3>
+                <p class="text-xs text-gray-400 mt-1">Choose which image generator draws selfies and snapshots.</p>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Image Provider</label>
+                  <select id="cfg-image-provider" class="input-field" onchange="onImageProviderChange()"></select>
+                </div>
+                <div id="cfg-image-model-wrap">
+                  <label class="block text-xs text-gray-400 mb-1.5">Model</label>
+                  <input id="cfg-image-model" type="text" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div id="cfg-image-apikey-wrap">
+                  <div class="flex items-center justify-between mb-1.5">
+                    <label class="text-xs text-gray-400">API Key</label>
+                    <div class="flex items-center gap-2">
+                      <span id="cfg-image-apikey-badge" class="text-[.6875rem] text-gray-500"></span>
+                      <button type="button" id="cfg-image-apikey-clear" onclick="toggleClearSecret(this.dataset.secretPath)" data-secret-path="" class="hidden text-[.6875rem] text-red-400 hover:text-red-300">Clear</button>
+                    </div>
+                  </div>
+                  <input id="cfg-image-apiKey" type="password" autocomplete="off" placeholder="Paste API key" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div id="cfg-image-baseurl-wrap">
+                  <label class="block text-xs text-gray-400 mb-1.5">Base URL</label>
+                  <input id="cfg-image-baseUrl" type="text" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+              <p id="cfg-image-keyless-note" class="hidden text-xs text-emerald-300/80">This image backend runs locally or keyless — no API key needed.</p>
+              <p id="cfg-image-openai-note" class="hidden text-xs text-gray-400">Tip: You can also manage your OpenAI image key in <button type="button" onclick="switchTab('tools')" class="text-brand-300 underline hover:text-brand-200">Arsenal → DALL-E Image Gen</button>.</p>
+
+              <!-- ComfyUI extras (Advanced) -->
+              <div id="cfg-comfyui-extras" class="hidden grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-white/[.05]">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">ComfyUI Checkpoint</label>
+                  <input id="cfg-comfy-checkpoint" type="text" placeholder="sd_xl_base_1.0.safetensors" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">ComfyUI Identity Workflow</label>
+                  <input id="cfg-comfy-identityWorkflow" type="text" placeholder="flux-pulid / sdxl-instantid / path" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Custom Workflow JSON Path</label>
+                  <input id="cfg-comfy-workflow" type="text" placeholder="Optional API workflow path" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+            </div>
+
+            <!-- Vision Model (Advanced) -->
+            <div class="cfg-adv hidden section-card space-y-4">
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <h3 class="text-lg text-white">Vision Model (Photo Reading)</h3>
+                  <p class="text-xs text-gray-400 mt-1">Used when you send photos. Leave as Auto to use your primary model (or Gemini fallback).</p>
+                </div>
+                <span class="adv-badge">Advanced</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Vision Provider</label>
+                  <select id="cfg-vision-provider" class="input-field" onchange="markSettingsDirty()"></select>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Vision Model (optional)</label>
+                  <input id="cfg-vision-model" type="text" placeholder="e.g. gpt-4o-mini / llava" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <div class="flex items-center justify-between mb-1.5">
+                    <label class="text-xs text-gray-400">Vision API Key override</label>
+                    <div class="flex items-center gap-2">
+                      <span id="cfg-vision-apikey-badge" class="text-[.6875rem] text-gray-500"></span>
+                      <button type="button" id="cfg-vision-apikey-clear" onclick="toggleClearSecret('llm.vision.apiKey')" class="hidden text-[.6875rem] text-red-400 hover:text-red-300">Clear</button>
+                    </div>
+                  </div>
+                  <input id="cfg-vision-apiKey" type="password" autocomplete="off" placeholder="Reuses provider key if blank" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Vision Base URL override</label>
+                  <input id="cfg-vision-baseUrl" type="text" placeholder="Optional custom endpoint" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+            </div>
+
+            <!-- Voice Fine-Tuning (Advanced) -->
+            <div class="cfg-adv hidden section-card space-y-4">
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <h3 class="text-lg text-white">Voice &amp; Media Fine-Tuning</h3>
+                  <p class="text-xs text-gray-400 mt-1">Model parameters for Deepgram, faster-whisper, ElevenLabs, Piper/Kokoro, and channel voice limits.</p>
+                </div>
+                <span class="adv-badge">Advanced</span>
+              </div>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Deepgram Model</label>
+                  <input id="cfg-deepgram-model" type="text" placeholder="nova-2" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Deepgram Language</label>
+                  <input id="cfg-deepgram-language" type="text" placeholder="auto / en / th / zh" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Telegram voice max chars</label>
+                  <input id="cfg-tg-voiceReplyMaxChars" type="number" min="0" step="1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">LINE image debounce (sec)</label>
+                  <input id="cfg-line-imageDebounceSec" type="number" min="0" step="0.1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2 border-t border-white/[.05]">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Local Whisper Model</label>
+                  <select id="cfg-stt-local-model" class="input-field" onchange="markSettingsDirty()">
+                    <option value="tiny">tiny</option>
+                    <option value="base">base</option>
+                    <option value="small">small</option>
+                    <option value="medium">medium</option>
+                    <option value="large-v3">large-v3</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Whisper Device</label>
+                  <select id="cfg-stt-local-device" class="input-field" onchange="markSettingsDirty()">
+                    <option value="cpu">cpu</option>
+                    <option value="cuda">cuda</option>
+                    <option value="auto">auto</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Compute Type</label>
+                  <select id="cfg-stt-local-computeType" class="input-field" onchange="markSettingsDirty()">
+                    <option value="int8">int8</option>
+                    <option value="float16">float16</option>
+                    <option value="float32">float32</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Whisper Language</label>
+                  <input id="cfg-stt-local-language" type="text" placeholder="auto" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-white/[.05]">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">ElevenLabs Voice ID</label>
+                  <input id="cfg-elevenlabs-voiceId" type="text" placeholder="ByhETIclHirOlWnWKhHc" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">ElevenLabs Model</label>
+                  <input id="cfg-elevenlabs-model" type="text" placeholder="eleven_multilingual_v2" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Local TTS Engine</label>
+                  <select id="cfg-tts-local-engine" class="input-field" onchange="markSettingsDirty()">
+                    <option value="piper">piper</option>
+                    <option value="kokoro">kokoro</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Piper Voice</label>
+                  <input id="cfg-tts-local-voice" type="text" placeholder="zh_CN-huayan-medium" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Kokoro Voice</label>
+                  <input id="cfg-tts-local-kokoroVoice" type="text" placeholder="af_heart" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Kokoro Lang</label>
+                  <input id="cfg-tts-local-kokoroLang" type="text" placeholder="a" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ── Sub-tab 4: Preferences ── -->
+          <div id="settings-panel-preferences" class="settings-panel hidden space-y-6">
+            <!-- Language & Companion Features (Simple) -->
+            <div class="section-card space-y-5">
+              <div>
+                <h3 class="text-lg text-white">Language &amp; Companion Features</h3>
+                <p class="text-xs text-gray-400 mt-1">Everyday preferences for how your companion thinks, remembers, and cares for you.</p>
+              </div>
+
+              <div class="max-w-sm">
+                <label class="block text-xs text-gray-400 mb-1.5">Language</label>
+                <select id="cfg-agent-language" class="input-field" onchange="markSettingsDirty()">
+                  <option value="en">English (en)</option>
+                  <option value="th">ไทย / Thai (th)</option>
+                  <option value="zh">中文 / Chinese (zh)</option>
+                </select>
+                <p class="text-[.6875rem] text-gray-500 mt-1">Used for proactive messages, local holidays, and system prompts.</p>
+              </div>
+
+              <div class="space-y-3 pt-2 border-t border-white/[.05]">
+                <label class="flex items-center justify-between gap-4 py-1">
+                  <div>
+                    <div class="text-sm text-gray-200">Remember &amp; bring up your wishes</div>
+                    <div class="text-xs text-gray-500">Notes things you say you want to do and casually follows up later.</div>
+                  </div>
+                  <span class="toggle-switch"><input id="cfg-agent-wishlistEnabled" type="checkbox" onchange="markSettingsDirty()"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
+                </label>
+
+                <label class="flex items-center justify-between gap-4 py-1">
+                  <div>
+                    <div class="text-sm text-gray-200">Shared couple bucket list</div>
+                    <div class="text-xs text-gray-500">Keep a shared list of places, foods, and goals to try together.</div>
+                  </div>
+                  <span class="toggle-switch"><input id="cfg-agent-bucketListEnabled" type="checkbox" onchange="markSettingsDirty()"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
+                </label>
+
+                <label class="flex items-center justify-between gap-4 py-1">
+                  <div>
+                    <div class="text-sm text-gray-200">Keep memories tidy automatically</div>
+                    <div class="text-xs text-gray-500">Merges duplicate facts so recall stays sharp over time.</div>
+                  </div>
+                  <span class="toggle-switch"><input id="cfg-memory-consolidation" type="checkbox" onchange="markSettingsDirty()"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
+                </label>
+
+                <div class="py-1 space-y-2.5">
+                  <label class="flex items-center justify-between gap-4">
+                    <div>
+                      <div class="text-sm text-gray-200">Overnight memory review</div>
+                      <div class="text-xs text-gray-500">Runs a nightly cleanup pass while you sleep.</div>
+                    </div>
+                    <span class="toggle-switch"><input id="cfg-memory-overnightConsolidation" type="checkbox" onchange="markSettingsDirty()"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
+                  </label>
+                  <div class="flex items-center gap-3 pl-1">
+                    <label class="text-xs text-gray-400">Run at (hour 0–23):</label>
+                    <input id="cfg-memory-overnightHour" type="number" min="0" max="23" step="1" class="input-field !w-24" oninput="markSettingsDirty()">
+                  </div>
+                </div>
+
+                <label class="flex items-center justify-between gap-4 py-1">
+                  <div>
+                    <div class="text-sm text-gray-200">Safety care filter</div>
+                    <div class="text-xs text-gray-500">Detects distress signals and responds with supportive crisis resources.</div>
+                  </div>
+                  <span class="toggle-switch"><input id="cfg-safety-classifier" type="checkbox" onchange="markSettingsDirty()"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Shortcut Card (no duplicate inputs) -->
+            <div class="section-card flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h3 class="text-base text-white">Tools &amp; Messaging Channels</h3>
+                <p class="text-xs text-gray-400 mt-1">API keys (Tavily Search, Deepgram, ElevenLabs, DALL-E) live in Arsenal; bot tokens and LINE caps live in Connections.</p>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" onclick="switchTab('tools')" class="btn-ghost">Open Arsenal →</button>
+                <button type="button" onclick="switchTab('integrations')" class="btn-ghost">Open Connections →</button>
+              </div>
+            </div>
+
+            <!-- Telegram Access & Groups (Advanced) -->
+            <div class="cfg-adv hidden section-card space-y-4">
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <h3 class="text-lg text-white">Telegram Access &amp; Groups</h3>
+                  <p class="text-xs text-gray-400 mt-1">Restrict who can message your bot and how it behaves in group chats.</p>
+                </div>
+                <span class="adv-badge">Advanced</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Allowed Telegram User IDs (comma-separated integers)</label>
+                  <input id="cfg-tg-allowedUsers" type="text" placeholder="Leave empty to allow anyone" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <label class="flex items-center justify-between gap-3 pb-2">
+                  <span class="text-xs text-gray-300">Require @mention in groups</span>
+                  <span class="toggle-switch"><input id="cfg-tg-requireMention" type="checkbox" onchange="markSettingsDirty()"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Agent & Permissions (Advanced) -->
+            <div class="cfg-adv hidden section-card space-y-4">
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <h3 class="text-lg text-white">Agent &amp; Permissions</h3>
+                  <p class="text-xs text-gray-400 mt-1">Shell tool guardrails, group memory isolation, context compaction, and logging.</p>
+                </div>
+                <span class="adv-badge">Advanced</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Shell tool (run_command)</label>
+                  <select id="cfg-tools-runCommand" class="input-field" onchange="markSettingsDirty()">
+                    <option value="auto">Auto (localhost only)</option>
+                    <option value="true">Always enabled</option>
+                    <option value="false">Disabled</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Max parallel skills</label>
+                  <input id="cfg-agent-maxParallelSkills" type="number" min="1" step="1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Auto-compact threshold (0 = default)</label>
+                  <input id="cfg-agent-autoCompactThreshold" type="number" min="0" step="1000" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-white/[.05]">
+                <label class="flex items-center justify-between gap-3 py-1">
+                  <span class="text-xs text-gray-300">Per-group context isolation</span>
+                  <span class="toggle-switch"><input id="cfg-isolation-perGroup" type="checkbox" onchange="markSettingsDirty()"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
+                </label>
+                <label class="flex items-center justify-between gap-3 py-1">
+                  <span class="text-xs text-gray-300">Verbose agent logs</span>
+                  <span class="toggle-switch"><input id="cfg-agent-verbose" type="checkbox" onchange="markSettingsDirty()"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Storage & Retention (Advanced) -->
+            <div class="cfg-adv hidden section-card space-y-4">
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <h3 class="text-lg text-white">Storage &amp; Retention</h3>
+                  <p class="text-xs text-gray-400 mt-1">SQLite history pruning and nightly archive age.</p>
+                </div>
+                <span class="adv-badge">Advanced</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-4 gap-4 items-end">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Archive days (0 = keep)</label>
+                  <input id="cfg-memory-overnightArchiveDays" type="number" min="0" step="1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Events retention (days)</label>
+                  <input id="cfg-storage-eventsRetentionDays" type="number" min="0" step="1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Turns retention (days)</label>
+                  <input id="cfg-storage-turnsRetentionDays" type="number" min="0" step="1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <label class="flex items-center justify-between gap-3 pb-2">
+                  <span class="text-xs text-gray-300">Auto-vacuum</span>
+                  <span class="toggle-switch"><input id="cfg-storage-autoVacuumOnPrune" type="checkbox" onchange="markSettingsDirty()"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Heartbeat, Concurrency & Local Quotas (Advanced) -->
+            <div class="cfg-adv hidden section-card space-y-4">
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <h3 class="text-lg text-white">Heartbeat, Concurrency &amp; Local Quotas</h3>
+                  <p class="text-xs text-gray-400 mt-1">Optional self-imposed resource caps (0 = unlimited) and background monitor tuning.</p>
+                </div>
+                <span class="adv-badge">Advanced</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Heartbeat interval (sec)</label>
+                  <input id="cfg-heartbeat-intervalSec" type="number" min="5" step="1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Heartbeat alert Chat ID</label>
+                  <input id="cfg-heartbeat-alertChatId" type="text" placeholder="Optional Telegram ID" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Max concurrent agents <span class="text-[.65rem] text-gray-500">(restart)</span></label>
+                  <input id="cfg-concurrency-maxAgents" type="number" min="1" step="1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-white/[.05]">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Disk quota MB (0 = unlimited)</label>
+                  <input id="cfg-quota-diskMb" type="number" min="0" step="1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Daily messages cap (0 = unlimited)</label>
+                  <input id="cfg-quota-dailyMessages" type="number" min="0" step="1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Daily photos cap (0 = unlimited)</label>
+                  <input id="cfg-quota-dailyPhotos" type="number" min="0" step="1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+              </div>
+            </div>
+
+            <!-- Raw Config Inspector (Advanced) -->
+            <div class="cfg-adv hidden section-card space-y-2 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-gray-400">Config file: <code id="cfg-file-path" class="text-gray-200">—</code></span>
+                <span class="adv-badge">Advanced</span>
+              </div>
+              <details class="pt-1">
+                <summary class="cursor-pointer text-brand-300 hover:text-brand-200 select-none">Inspect masked JSON config</summary>
+                <pre id="cfg-json-preview" class="mt-2 p-3 rounded-lg bg-surface-950 border border-white/[.06] text-[.72rem] text-gray-300 overflow-x-auto max-h-72"></pre>
+              </details>
+            </div>
+          </div>
+
+          <!-- Save Footer (visible on non-Companion settings sub-tabs) -->
+          <div id="settings-save-bar" class="hidden mt-6 pt-5 border-t border-white/[.06] flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <span id="cfg-dirty-indicator" class="hidden text-xs px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300">Unsaved changes</span>
+              <span id="cfg-save-status" class="text-xs text-gray-400 truncate"></span>
+            </div>
+            <div class="flex items-center gap-2.5 ml-auto">
+              <button type="button" id="cfg-reset-btn" onclick="loadAppSettings(true, true)" class="hidden btn-ghost">Reset</button>
+              <button type="button" id="cfg-save-btn" onclick="saveAppSettings()" class="btn-primary">Save settings</button>
             </div>
           </div>
         </div>
@@ -642,7 +1366,10 @@ function switchTab(tab) {
   if (tab === 'dashboard') refreshDashboard();
   if (tab === 'memories') loadMemories();
   if (tab === 'moments') loadMemoryGallery();
-  if (tab === 'settings') loadPersona();
+  if (tab === 'settings') {
+    loadPersona();
+    loadAppSettings(true);
+  }
   if (tab === 'tools') loadTools();
   if (tab === 'integrations') loadIntegrations();
   if (tab === 'chat') {
@@ -2772,8 +3499,750 @@ switchTab('dashboard');
 ensureAccess().then(() => {
   connectWebSocket();
   refreshDashboard();
+  refreshHeaderProvider();
   return maybeAskForLlmKey();
 }).then(asked => { if (!asked) maybeOpenWizardOnFirstLoad(); });
+
+// ── Web Settings UI ──────────────────────────────────────────────────────────
+let _settingsSubtab = 'companion';
+let _settingsAdvanced = localStorage.getItem('herandhim_settings_advanced') === '1';
+let _cfgData = {};
+let _cfgSecretsSet = {};
+let _cfgRuntime = {};
+let _cfgPath = null;
+let _cfgSelfieSlots = ['10:00', '16:00', '20:00'];
+let _cfgClearSecrets = new Set();
+let _cfgDirty = false;
+let _cfgLoadedOnce = false;
+
+const _CFG_LLM_PROVIDERS = [
+  { id: 'deepseek',    label: 'DeepSeek',                model: 'deepseek-chat',                                   base: 'https://api.deepseek.com/v1',                     needsKey: true,  hasBase: true },
+  { id: 'openrouter',  label: 'OpenRouter',              model: 'deepseek/deepseek-chat',                          base: 'https://openrouter.ai/api/v1',                    needsKey: true,  hasBase: true },
+  { id: 'openai',      label: 'OpenAI',                  model: 'gpt-4o-mini',                                     base: 'https://api.openai.com/v1',                       needsKey: true,  hasBase: true },
+  { id: 'claude',      label: 'Claude (Anthropic)',      model: 'claude-sonnet-4-20250514',                        base: '',                                                needsKey: true,  hasBase: false },
+  { id: 'gemini',      label: 'Gemini (Google)',         model: 'gemini-2.0-flash',                                base: '',                                                needsKey: true,  hasBase: false },
+  { id: 'grok',        label: 'Grok (xAI)',              model: 'grok-3',                                          base: 'https://api.x.ai/v1',                             needsKey: true,  hasBase: true },
+  { id: 'kimi',        label: 'Kimi (Moonshot)',         model: 'moonshot-v1-128k',                                base: 'https://api.moonshot.cn/v1',                      needsKey: true,  hasBase: true },
+  { id: 'glm',         label: 'GLM (Zhipu)',             model: 'glm-4-flash',                                     base: 'https://open.bigmodel.cn/api/paas/v4/',           needsKey: true,  hasBase: true },
+  { id: 'qwen',        label: 'Qwen (DashScope)',        model: 'qwen-plus',                                       base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', needsKey: true, hasBase: true },
+  { id: 'mistral',     label: 'Mistral',                 model: 'mistral-large-latest',                            base: 'https://api.mistral.ai/v1',                       needsKey: true,  hasBase: true },
+  { id: 'groq',        label: 'Groq',                    model: 'llama-3.3-70b-versatile',                         base: 'https://api.groq.com/openai/v1',                  needsKey: true,  hasBase: true },
+  { id: 'together',    label: 'Together AI',             model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',         base: 'https://api.together.xyz/v1',                     needsKey: true,  hasBase: true },
+  { id: 'siliconflow', label: 'SiliconFlow',             model: 'deepseek-ai/DeepSeek-V3',                         base: 'https://api.siliconflow.cn/v1',                   needsKey: true,  hasBase: true },
+  { id: 'ollama',      label: 'Ollama (Local)',          model: 'llama3.1',                                        base: 'http://localhost:11434/v1',                       needsKey: false, hasBase: true },
+  { id: 'lmstudio',    label: 'LM Studio (Local)',       model: 'local-model',                                     base: 'http://localhost:1234/v1',                        needsKey: false, hasBase: true },
+  { id: 'custom',      label: 'Custom OpenAI-Compatible', model: '',                                               base: '',                                                needsKey: false, hasBase: true },
+];
+
+const _CFG_IMAGE_PROVIDERS = [
+  { id: '',             label: 'Auto (Seedream or first configured key)', model: '',                             base: '',                                                   keyless: false, hasBase: false, hasModel: false },
+  { id: 'seedream',     label: 'Seedream (BytePlus Ark)',                 model: 'seedream-5-0-lite-260128',     base: 'https://ark.ap-southeast.bytepluses.com/api/v3',     keyless: false, hasBase: true,  hasModel: true },
+  { id: 'openai',       label: 'OpenAI (gpt-image-1)',                    model: 'gpt-image-1',                  base: 'https://api.openai.com/v1',                          keyless: false, hasBase: true,  hasModel: true },
+  { id: 'gemini',       label: 'Gemini Image (Google)',                   model: 'gemini-2.5-flash-image',       base: 'https://generativelanguage.googleapis.com/v1beta',   keyless: false, hasBase: true,  hasModel: true },
+  { id: 'openrouter',   label: 'OpenRouter Image',                        model: 'google/gemini-2.5-flash-image',base: 'https://openrouter.ai/api/v1',                       keyless: false, hasBase: true,  hasModel: true },
+  { id: 'bfl',          label: 'Black Forest Labs (FLUX Kontext)',        model: 'flux-kontext-pro',             base: 'https://api.bfl.ai/v1',                              keyless: false, hasBase: true,  hasModel: true },
+  { id: 'fal',          label: 'fal.ai',                                  model: 'fal-ai/flux/schnell',          base: 'https://fal.run',                                    keyless: false, hasBase: true,  hasModel: true },
+  { id: 'replicate',    label: 'Replicate',                               model: 'black-forest-labs/flux-schnell',base: 'https://api.replicate.com/v1',                      keyless: false, hasBase: true,  hasModel: true },
+  { id: 'stability',    label: 'Stability AI',                            model: 'core',                         base: 'https://api.stability.ai',                           keyless: false, hasBase: true,  hasModel: true },
+  { id: 'dashscope',    label: 'DashScope (Wan / Qwen)',                  model: 'wan2.2-t2i-flash',             base: 'https://dashscope.aliyuncs.com/api/v1',              keyless: false, hasBase: true,  hasModel: true },
+  { id: 'sdwebui',      label: 'SD WebUI / Forge (Local)',                model: '',                             base: 'http://localhost:7860',                              keyless: true,  hasBase: true,  hasModel: false },
+  { id: 'comfyui',      label: 'ComfyUI (Local)',                         model: '',                             base: 'http://localhost:8188',                              keyless: true,  hasBase: true,  hasModel: false },
+  { id: 'pollinations', label: 'Pollinations (Free, Keyless)',            model: 'flux',                         base: 'https://image.pollinations.ai',                      keyless: true,  hasBase: false, hasModel: true },
+  { id: 'custom',       label: 'Custom OpenAI-Compatible Image API',      model: '',                             base: '',                                                   keyless: false, hasBase: true,  hasModel: true },
+];
+
+const _PROACTIVE_PRESETS = {
+  low:      [1 / 288, 2 / 288],
+  balanced: [2 / 288, 5 / 288],
+  high:     [5 / 288, 10 / 288],
+  frequent: [10 / 288, 18 / 288],
+};
+
+function _cfgGet(obj, ...keys) {
+  let cur = obj;
+  for (const k of keys) {
+    if (!cur || typeof cur !== 'object') return undefined;
+    cur = cur[k];
+  }
+  return cur;
+}
+
+function _initSettingsSelects() {
+  const qs = document.getElementById('cfg-proactive-quietStart');
+  const qe = document.getElementById('cfg-proactive-quietEnd');
+  if (qs && qs.options.length === 0) {
+    for (let h = 0; h < 24; h++) {
+      const lbl = String(h).padStart(2, '0') + ':00';
+      qs.add(new Option(lbl, String(h)));
+      qe.add(new Option(lbl, String(h)));
+    }
+  }
+  const lp = document.getElementById('cfg-llm-provider');
+  if (lp && lp.options.length === 0) {
+    for (const p of _CFG_LLM_PROVIDERS) {
+      lp.add(new Option(p.label, p.id));
+    }
+  }
+  const vp = document.getElementById('cfg-vision-provider');
+  if (vp && vp.options.length === 0) {
+    vp.add(new Option('Auto (use primary or Gemini fallback)', ''));
+    for (const p of _CFG_LLM_PROVIDERS) {
+      vp.add(new Option(p.label, p.id));
+    }
+  }
+  const ip = document.getElementById('cfg-image-provider');
+  if (ip && ip.options.length === 0) {
+    for (const p of _CFG_IMAGE_PROVIDERS) {
+      ip.add(new Option(p.label, p.id));
+    }
+  }
+}
+
+async function refreshHeaderProvider() {
+  try {
+    const r = await fetch('/api/status', { credentials: 'include' });
+    if (!r.ok) return;
+    const d = await r.json();
+    const el = document.getElementById('header-provider');
+    if (el) {
+      el.textContent = d.providerReady ? (d.providerName || d.provider || 'ready') : 'setup needed';
+    }
+  } catch (_) {}
+}
+
+function applyAdvancedVisibility() {
+  const advBtn = document.getElementById('cfg-advanced-toggle');
+  const advLbl = document.getElementById('cfg-advanced-label');
+  if (advBtn) {
+    advBtn.classList.toggle('active', _settingsAdvanced);
+    advBtn.classList.toggle('hidden', _settingsSubtab === 'companion');
+  }
+  if (advLbl) {
+    advLbl.textContent = _settingsAdvanced ? 'Advanced: On' : 'Advanced: Off';
+  }
+  document.querySelectorAll('.cfg-adv').forEach(el => {
+    el.classList.toggle('hidden', !_settingsAdvanced);
+  });
+  if (_cfgLoadedOnce) {
+    onLlmProviderChange(true);
+    onImageProviderChange(true);
+  }
+}
+
+function toggleAdvancedSettings() {
+  _settingsAdvanced = !_settingsAdvanced;
+  localStorage.setItem('herandhim_settings_advanced', _settingsAdvanced ? '1' : '0');
+  applyAdvancedVisibility();
+}
+
+function switchSettingsSubtab(subtab) {
+  _settingsSubtab = subtab;
+  document.querySelectorAll('.settings-panel').forEach(el => el.classList.add('hidden'));
+  document.querySelectorAll('.settings-subtab').forEach(el => el.classList.remove('active'));
+  const panel = document.getElementById('settings-panel-' + subtab);
+  if (panel) panel.classList.remove('hidden');
+  const btn = document.getElementById('subtab-btn-' + subtab);
+  if (btn) btn.classList.add('active');
+  const saveBar = document.getElementById('settings-save-bar');
+  if (saveBar) saveBar.classList.toggle('hidden', subtab === 'companion');
+  applyAdvancedVisibility();
+}
+
+let _cfgStatusTimer = null;
+
+function _clearCfgStatusTimer() {
+  if (_cfgStatusTimer) {
+    clearTimeout(_cfgStatusTimer);
+    _cfgStatusTimer = null;
+  }
+}
+
+function markSettingsDirty(dirty = true) {
+  _cfgDirty = dirty;
+  const ind = document.getElementById('cfg-dirty-indicator');
+  if (ind) ind.classList.toggle('hidden', !dirty);
+  const resetBtn = document.getElementById('cfg-reset-btn');
+  if (resetBtn) resetBtn.classList.toggle('hidden', !dirty);
+  if (dirty) {
+    _clearCfgStatusTimer();
+    const st = document.getElementById('cfg-save-status');
+    if (st && (st.textContent === 'Saved.' || st.textContent === 'Changes reset.')) st.textContent = '';
+  }
+}
+
+async function loadAppSettings(force = false, announce = false) {
+  if (_cfgLoadedOnce && !force) return;
+  _initSettingsSelects();
+  const st = document.getElementById('cfg-save-status');
+  _clearCfgStatusTimer();
+  if (announce && st) {
+    st.textContent = 'Resetting…';
+    st.className = 'text-xs text-gray-400 truncate';
+  }
+  try {
+    const r = await fetch('/api/config', { credentials: 'include' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    _cfgData = data.config || {};
+    _cfgSecretsSet = data.secretsSet || {};
+    _cfgRuntime = data.runtime || {};
+    _cfgPath = data.configPath || null;
+    _cfgClearSecrets.clear();
+    _cfgLoadedOnce = true;
+    renderSettingsRuntime();
+    renderSettingsForm();
+    applyAdvancedVisibility();
+    markSettingsDirty(false);
+    if (st) {
+      if (announce) {
+        st.textContent = 'Changes reset.';
+        st.className = 'text-xs text-emerald-400 truncate';
+        _cfgStatusTimer = setTimeout(() => {
+          if (st.textContent === 'Changes reset.') st.textContent = '';
+        }, 2500);
+      } else {
+        st.textContent = '';
+      }
+    }
+  } catch (e) {
+    if (st) {
+      st.textContent = 'Failed to load settings: ' + e.message;
+      st.className = 'text-xs text-red-400 truncate';
+    }
+  }
+}
+
+function renderSettingsRuntime() {
+  const strip = document.getElementById('cfg-runtime-strip');
+  if (!strip) return;
+  const rt = _cfgRuntime || {};
+  const pro = rt.proactive || {};
+  const selfie = rt.selfie || {};
+  const overnight = rt.overnight || {};
+
+  const pill = (dotCls, label) =>
+    `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[.04] border border-white/[.08] text-gray-200"><span class="w-1.5 h-1.5 rounded-full ${dotCls}"></span>${escapeHTML(label)}</span>`;
+
+  const items = [];
+  if (!rt.schedulerRunning) {
+    items.push(pill('bg-amber-400', 'Background timer standby (starts when Telegram/LINE connects)'));
+  } else {
+    const proOn = !!pro.enabled;
+    const jobCount = (pro.telegramJobActive ? 1 : 0) + (pro.lineJobActive ? 1 : 0);
+    if (!proOn) {
+      items.push(pill('bg-gray-500', 'Check-ins: Off'));
+    } else if (jobCount > 0) {
+      items.push(pill('bg-emerald-400', `Check-ins: Active (${jobCount} channel${jobCount > 1 ? 's' : ''})`));
+    } else {
+      items.push(pill('bg-amber-400', 'Check-ins: Waiting for first chat'));
+    }
+  }
+
+  const tgToday = (pro.todayCounts || {}).telegram;
+  const lineToday = (pro.todayCounts || {}).line;
+  if (tgToday || lineToday) {
+    const parts = [];
+    if (tgToday) parts.push(`TG ${tgToday}`);
+    if (lineToday) parts.push(`LINE ${lineToday}`);
+    items.push(pill('bg-brand-400', `Sent today: ${parts.join(' · ')}`));
+  }
+
+  const slots = Array.isArray(selfie.activeSlots) ? selfie.activeSlots : [];
+  if (selfie.enabled && slots.length) {
+    items.push(pill('bg-emerald-400', `Selfies: ${slots.join(', ')}`));
+  } else if (!selfie.hasImageKey && _cfgGet(_cfgData, 'selfie', 'enabled') !== false) {
+    items.push(pill('bg-amber-400', 'Selfies: Needs image key'));
+  } else {
+    items.push(pill('bg-gray-500', 'Selfies: Off'));
+  }
+
+  if (overnight.enabled) {
+    items.push(pill(overnight.jobActive ? 'bg-emerald-400' : 'bg-amber-400', 'Overnight review: On'));
+  }
+
+  strip.innerHTML = items.join('');
+
+  const tgHint = document.getElementById('cfg-proactive-tg-hint');
+  if (tgHint) {
+    tgHint.textContent = pro.telegramChatId ? `Detected Telegram Chat ID: ${pro.telegramChatId}` : 'No Telegram Chat ID captured yet.';
+  }
+  const lineHint = document.getElementById('cfg-proactive-line-hint');
+  if (lineHint) {
+    lineHint.textContent = pro.lineUserId ? `Detected LINE User ID: ${pro.lineUserId}` : 'No LINE User ID captured yet.';
+  }
+}
+
+function syncSecretFieldUI(secretPath, inputId, badgeId, clearBtnId) {
+  const input = document.getElementById(inputId);
+  const badge = document.getElementById(badgeId);
+  const clearBtn = document.getElementById(clearBtnId);
+  if (clearBtn && clearBtn.dataset && 'secretPath' in clearBtn.dataset) {
+    clearBtn.dataset.secretPath = secretPath;
+  }
+  const isSet = !!_cfgSecretsSet[secretPath];
+  const willClear = _cfgClearSecrets.has(secretPath);
+  if (input) {
+    input.value = '';
+    input.placeholder = willClear
+      ? 'Will be cleared on save'
+      : (isSet ? '(saved — paste new value to replace)' : 'Not set — paste key');
+  }
+  if (badge) {
+    if (willClear) {
+      badge.textContent = 'Clearing on save';
+      badge.className = 'text-[.6875rem] text-amber-400';
+    } else if (isSet) {
+      badge.textContent = 'Saved';
+      badge.className = 'text-[.6875rem] text-emerald-400';
+    } else {
+      badge.textContent = 'Not set';
+      badge.className = 'text-[.6875rem] text-gray-500';
+    }
+  }
+  if (clearBtn) {
+    clearBtn.classList.toggle('hidden', !isSet);
+    clearBtn.textContent = willClear ? 'Undo clear' : 'Clear';
+  }
+}
+
+function toggleClearSecret(secretPath) {
+  if (!secretPath) return;
+  if (_cfgClearSecrets.has(secretPath)) {
+    _cfgClearSecrets.delete(secretPath);
+  } else {
+    _cfgClearSecrets.add(secretPath);
+  }
+  markSettingsDirty(true);
+  if (secretPath.startsWith('llm.vision.')) {
+    syncSecretFieldUI('llm.vision.apiKey', 'cfg-vision-apiKey', 'cfg-vision-apikey-badge', 'cfg-vision-apikey-clear');
+  } else if (secretPath.startsWith('llm.')) {
+    syncSecretFieldUI(secretPath, 'cfg-llm-apiKey', 'cfg-llm-apikey-badge', 'cfg-llm-apikey-clear');
+  } else if (secretPath.startsWith('skills.')) {
+    syncSecretFieldUI(secretPath, 'cfg-image-apiKey', 'cfg-image-apikey-badge', 'cfg-image-apikey-clear');
+  }
+}
+
+function renderSelfieSlots() {
+  const box = document.getElementById('cfg-selfie-slots');
+  if (!box) return;
+  if (!_cfgSelfieSlots.length) {
+    box.innerHTML = '<span class="text-xs text-gray-500 italic">No scheduled slots — add a time below.</span>';
+    return;
+  }
+  box.innerHTML = _cfgSelfieSlots.map(slot => `
+    <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs border border-pink-400/30 bg-pink-500/10 text-pink-100">
+      <span>${escapeHTML(slot)}</span>
+      <button type="button" onclick="removeSelfieSlot('${escapeHTML(slot)}')" class="text-pink-300/70 hover:text-white leading-none" title="Remove">&times;</button>
+    </span>`).join('');
+}
+
+function addSelfieSlot() {
+  const inp = document.getElementById('cfg-selfie-new-time');
+  const val = (inp ? inp.value : '').trim();
+  if (!/^\d{2}:\d{2}$/.test(val)) return;
+  if (!_cfgSelfieSlots.includes(val)) {
+    _cfgSelfieSlots.push(val);
+    _cfgSelfieSlots.sort();
+    renderSelfieSlots();
+    markSettingsDirty(true);
+  }
+}
+
+function removeSelfieSlot(slot) {
+  _cfgSelfieSlots = _cfgSelfieSlots.filter(s => s !== slot);
+  renderSelfieSlots();
+  markSettingsDirty(true);
+}
+
+function _highlightFreqCards(matched) {
+  document.querySelectorAll('.freq-card').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.preset === matched);
+  });
+}
+
+function selectProactivePreset(preset) {
+  const pair = _PROACTIVE_PRESETS[preset];
+  if (pair) {
+    document.getElementById('cfg-proactive-probMin').value = pair[0].toFixed(4);
+    document.getElementById('cfg-proactive-probMax').value = pair[1].toFixed(4);
+  }
+  _highlightFreqCards(preset);
+  markSettingsDirty(true);
+}
+
+function onProactiveProbInput(fromRender = false) {
+  const lo = parseFloat(document.getElementById('cfg-proactive-probMin').value);
+  const hi = parseFloat(document.getElementById('cfg-proactive-probMax').value);
+  let matched = '';
+  for (const [k, [plo, phi]] of Object.entries(_PROACTIVE_PRESETS)) {
+    if (Math.abs(lo - plo) < 0.0005 && Math.abs(hi - phi) < 0.0005) {
+      matched = k;
+      break;
+    }
+  }
+  _highlightFreqCards(matched);
+  if (!fromRender) markSettingsDirty(true);
+}
+
+function onSelfieProbSlider() {
+  const pct = parseInt(document.getElementById('cfg-selfie-proactiveProbability').value, 10) || 0;
+  setText('cfg-selfie-prob-label', pct + '%');
+  markSettingsDirty(true);
+}
+
+function onLlmProviderChange(fromRender = false) {
+  const pid = document.getElementById('cfg-llm-provider').value || 'deepseek';
+  const meta = _CFG_LLM_PROVIDERS.find(p => p.id === pid) || _CFG_LLM_PROVIDERS[0];
+  const saved = _cfgGet(_cfgData, 'llm', pid) || {};
+
+  document.getElementById('cfg-llm-model').value = saved.model || meta.model || '';
+  document.getElementById('cfg-llm-model').placeholder = meta.model || 'model-name';
+
+  const baseWrap = document.getElementById('cfg-llm-baseurl-wrap');
+  const baseInput = document.getElementById('cfg-llm-baseUrl');
+  const showBase = meta.hasBase && (_settingsAdvanced || ['custom', 'ollama', 'lmstudio'].includes(pid));
+  baseWrap.classList.toggle('hidden', !showBase);
+  baseInput.value = saved.baseUrl || meta.base || '';
+  baseInput.placeholder = meta.base || 'https://...';
+
+  const keyWrap = document.getElementById('cfg-llm-apikey-wrap');
+  const localNote = document.getElementById('cfg-llm-local-note');
+  keyWrap.classList.toggle('hidden', !meta.needsKey && pid !== 'custom');
+  localNote.classList.toggle('hidden', meta.needsKey);
+
+  syncSecretFieldUI(`llm.${pid}.apiKey`, 'cfg-llm-apiKey', 'cfg-llm-apikey-badge', 'cfg-llm-apikey-clear');
+  if (!fromRender) markSettingsDirty(true);
+}
+
+function onImageProviderChange(fromRender = false) {
+  const pid = document.getElementById('cfg-image-provider').value || '';
+  const meta = _CFG_IMAGE_PROVIDERS.find(p => p.id === pid) || _CFG_IMAGE_PROVIDERS[0];
+  const cfgKey = pid || 'seedream';
+  const saved = _cfgGet(_cfgData, 'skills', cfgKey) || {};
+
+  document.getElementById('cfg-image-model-wrap').classList.toggle('hidden', !meta.hasModel);
+  document.getElementById('cfg-image-model').value = saved.model || meta.model || '';
+  document.getElementById('cfg-image-model').placeholder = meta.model || 'model';
+
+  const showBase = meta.hasBase && (_settingsAdvanced || ['sdwebui', 'comfyui', 'custom'].includes(pid));
+  document.getElementById('cfg-image-baseurl-wrap').classList.toggle('hidden', !showBase);
+  document.getElementById('cfg-image-baseUrl').value = saved.baseUrl || meta.base || '';
+  document.getElementById('cfg-image-baseUrl').placeholder = meta.base || 'https://...';
+
+  const showKey = !!pid && !meta.keyless;
+  document.getElementById('cfg-image-apikey-wrap').classList.toggle('hidden', !showKey);
+  document.getElementById('cfg-image-keyless-note').classList.toggle('hidden', !meta.keyless);
+  const oaNote = document.getElementById('cfg-image-openai-note');
+  if (oaNote) oaNote.classList.toggle('hidden', pid !== 'openai');
+  if (showKey) {
+    syncSecretFieldUI(`skills.${pid}.apiKey`, 'cfg-image-apiKey', 'cfg-image-apikey-badge', 'cfg-image-apikey-clear');
+  }
+
+  const comfy = _cfgGet(_cfgData, 'skills', 'comfyui') || {};
+  document.getElementById('cfg-comfyui-extras').classList.toggle('hidden', !(pid === 'comfyui' && _settingsAdvanced));
+  document.getElementById('cfg-comfy-checkpoint').value = comfy.checkpoint || 'sd_xl_base_1.0.safetensors';
+  document.getElementById('cfg-comfy-identityWorkflow').value = comfy.identityWorkflow || '';
+  document.getElementById('cfg-comfy-workflow').value = comfy.workflow || '';
+  if (!fromRender) markSettingsDirty(true);
+}
+
+function renderSettingsForm() {
+  const c = _cfgData || {};
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+
+  // Proactive
+  setChk('cfg-proactive-enabled', _cfgGet(c, 'proactive', 'enabled') !== false);
+  setVal('cfg-proactive-maxDaily', _cfgGet(c, 'proactive', 'maxDaily') ?? 6);
+  setVal('cfg-proactive-quietStart', String(_cfgGet(c, 'proactive', 'quietStart') ?? 0));
+  setVal('cfg-proactive-quietEnd', String(_cfgGet(c, 'proactive', 'quietEnd') ?? 8));
+  const lo = _cfgGet(c, 'proactive', 'probMin') ?? (2 / 288);
+  const hi = _cfgGet(c, 'proactive', 'probMax') ?? (5 / 288);
+  setVal('cfg-proactive-probMin', Number(lo).toFixed(4));
+  setVal('cfg-proactive-probMax', Number(hi).toFixed(4));
+  onProactiveProbInput(true);
+  setVal('cfg-proactive-chatId', _cfgGet(c, 'proactive', 'chatId') ?? '');
+  setVal('cfg-proactive-lineUserId', _cfgGet(c, 'proactive', 'lineUserId') ?? '');
+
+  // Selfies
+  setChk('cfg-selfie-enabled', _cfgGet(c, 'selfie', 'enabled') !== false);
+  const rawSched = _cfgGet(c, 'selfie', 'schedule');
+  _cfgSelfieSlots = Array.isArray(rawSched) && rawSched.length ? [...rawSched] : ['10:00', '16:00', '20:00'];
+  renderSelfieSlots();
+  setVal('cfg-selfie-maxDaily', _cfgGet(c, 'selfie', 'maxDaily') ?? 3);
+  const selfieProb = _cfgGet(c, 'selfie', 'proactiveProbability');
+  const selfiePct = Math.round(((selfieProb === undefined || selfieProb === null) ? 0.15 : Number(selfieProb)) * 100);
+  setVal('cfg-selfie-proactiveProbability', selfiePct);
+  setText('cfg-selfie-prob-label', selfiePct + '%');
+  setVal('cfg-selfie-model', _cfgGet(c, 'selfie', 'model') ?? '');
+  setVal('cfg-selfie-chatId', _cfgGet(c, 'selfie', 'chatId') ?? '');
+  setVal('cfg-selfie-lineUserId', _cfgGet(c, 'selfie', 'lineUserId') ?? '');
+
+  // Primary LLM & Vision & Image
+  setVal('cfg-llm-provider', _cfgGet(c, 'llm', 'provider') || 'deepseek');
+  onLlmProviderChange(true);
+  setVal('cfg-vision-provider', _cfgGet(c, 'llm', 'vision', 'provider') || '');
+  setVal('cfg-vision-model', _cfgGet(c, 'llm', 'vision', 'model') || '');
+  setVal('cfg-vision-baseUrl', _cfgGet(c, 'llm', 'vision', 'baseUrl') || '');
+  syncSecretFieldUI('llm.vision.apiKey', 'cfg-vision-apiKey', 'cfg-vision-apikey-badge', 'cfg-vision-apikey-clear');
+  setVal('cfg-image-provider', _cfgGet(c, 'skills', 'image', 'provider') || '');
+  onImageProviderChange(true);
+
+  // STT / TTS (non-Arsenal settings only)
+  setVal('cfg-stt-provider', _cfgGet(c, 'stt', 'provider') || 'auto');
+  setVal('cfg-deepgram-model', _cfgGet(c, 'deepgram', 'model') || 'nova-2');
+  setVal('cfg-deepgram-language', _cfgGet(c, 'deepgram', 'language') || 'auto');
+  setVal('cfg-stt-local-model', _cfgGet(c, 'stt', 'local', 'model') || 'base');
+  setVal('cfg-stt-local-device', _cfgGet(c, 'stt', 'local', 'device') || 'cpu');
+  setVal('cfg-stt-local-computeType', _cfgGet(c, 'stt', 'local', 'computeType') || 'int8');
+  setVal('cfg-stt-local-language', _cfgGet(c, 'stt', 'local', 'language') || 'auto');
+
+  setVal('cfg-tts-provider', _cfgGet(c, 'tts', 'provider') || 'auto');
+  setVal('cfg-elevenlabs-voiceId', _cfgGet(c, 'elevenlabs', 'voiceId') || 'ByhETIclHirOlWnWKhHc');
+  setVal('cfg-elevenlabs-model', _cfgGet(c, 'elevenlabs', 'model') || '');
+  setVal('cfg-tts-local-engine', _cfgGet(c, 'tts', 'local', 'engine') || 'piper');
+  setVal('cfg-tts-local-voice', _cfgGet(c, 'tts', 'local', 'voice') || 'zh_CN-huayan-medium');
+  setVal('cfg-tts-local-kokoroVoice', _cfgGet(c, 'tts', 'local', 'kokoroVoice') || '');
+  setVal('cfg-tts-local-kokoroLang', _cfgGet(c, 'tts', 'local', 'kokoroLang') || '');
+
+  // Channels (non-Connections settings only)
+  const tgRik = _cfgGet(c, 'channels', 'telegram', 'replyInKindVoice');
+  setVal('cfg-tg-replyInKindVoice', tgRik === true ? 'true' : tgRik === false ? 'false' : (tgRik || 'auto'));
+  setVal('cfg-tg-voiceReplyMaxChars', _cfgGet(c, 'channels', 'telegram', 'voiceReplyMaxChars') ?? 350);
+  setChk('cfg-tg-requireMention', _cfgGet(c, 'channels', 'telegram', 'requireMention') === true);
+  const tgAllowed = _cfgGet(c, 'channels', 'telegram', 'allowedUsers');
+  setVal('cfg-tg-allowedUsers', Array.isArray(tgAllowed) ? tgAllowed.join(', ') : '');
+  const lineRik = _cfgGet(c, 'channels', 'line', 'replyInKindVoice');
+  setVal('cfg-line-replyInKindVoice', lineRik === true ? 'true' : lineRik === false ? 'false' : (lineRik || ''));
+  setVal('cfg-line-imageDebounceSec', _cfgGet(c, 'channels', 'line', 'imageDebounceSec') ?? 2.5);
+
+  // Agent & Safety & Isolation
+  setVal('cfg-agent-language', _cfgGet(c, 'agent', 'language') || 'en');
+  setVal('cfg-tools-runCommand', String(_cfgGet(c, 'tools', 'runCommand') ?? 'auto'));
+  setVal('cfg-agent-maxParallelSkills', _cfgGet(c, 'agent', 'maxParallelSkills') ?? 5);
+  setVal('cfg-agent-autoCompactThreshold', _cfgGet(c, 'agent', 'autoCompactThreshold') ?? 0);
+  setChk('cfg-agent-wishlistEnabled', _cfgGet(c, 'agent', 'wishlistEnabled') !== false);
+  setChk('cfg-agent-bucketListEnabled', _cfgGet(c, 'agent', 'bucketListEnabled') !== false);
+  setChk('cfg-safety-classifier', _cfgGet(c, 'safety', 'classifier') !== false);
+  setChk('cfg-isolation-perGroup', _cfgGet(c, 'isolation', 'perGroup') !== false);
+  setChk('cfg-agent-verbose', _cfgGet(c, 'agent', 'verbose') === true);
+
+  // Memory & Storage
+  setChk('cfg-memory-consolidation', _cfgGet(c, 'memory', 'consolidation') !== false);
+  setChk('cfg-memory-overnightConsolidation', _cfgGet(c, 'memory', 'overnightConsolidation') === true);
+  setChk('cfg-storage-autoVacuumOnPrune', _cfgGet(c, 'storage', 'autoVacuumOnPrune') !== false);
+  setVal('cfg-memory-overnightHour', _cfgGet(c, 'memory', 'overnightHour') ?? 3);
+  setVal('cfg-memory-overnightArchiveDays', _cfgGet(c, 'memory', 'overnightArchiveDays') ?? 0);
+  setVal('cfg-storage-eventsRetentionDays', _cfgGet(c, 'storage', 'eventsRetentionDays') ?? 90);
+  setVal('cfg-storage-turnsRetentionDays', _cfgGet(c, 'storage', 'turnsRetentionDays') ?? 365);
+
+  // Heartbeat, Concurrency, Quotas
+  setVal('cfg-heartbeat-intervalSec', _cfgGet(c, 'heartbeat', 'intervalSec') ?? 60);
+  setVal('cfg-heartbeat-alertChatId', _cfgGet(c, 'heartbeat', 'alertChatId') ?? '');
+  setVal('cfg-concurrency-maxAgents', _cfgGet(c, 'concurrency', 'maxAgents') ?? 4);
+  setVal('cfg-quota-diskMb', _cfgGet(c, 'quota', 'diskMb') ?? 0);
+  setVal('cfg-quota-dailyMessages', _cfgGet(c, 'quota', 'dailyMessages') ?? 0);
+  setVal('cfg-quota-dailyPhotos', _cfgGet(c, 'quota', 'dailyPhotos') ?? 0);
+
+  setText('cfg-file-path', _cfgPath || '~/.herandhim/herandhim.json');
+  setText('cfg-json-preview', JSON.stringify(c, null, 2));
+}
+
+function _optInt(id) {
+  const v = (document.getElementById(id).value || '').trim();
+  if (!v) return null;
+  const n = Number(v);
+  return Number.isInteger(n) ? n : v;
+}
+
+function _reqInt(id, fallback) {
+  const v = (document.getElementById(id).value || '').trim();
+  if (v === '') return fallback;
+  return parseInt(v, 10);
+}
+
+function _reqFloat(id, fallback) {
+  const v = (document.getElementById(id).value || '').trim();
+  if (v === '') return fallback;
+  return parseFloat(v);
+}
+
+async function saveAppSettings() {
+  const btn = document.getElementById('cfg-save-btn');
+  const st = document.getElementById('cfg-save-status');
+  btn.disabled = true;
+  st.textContent = 'Saving…';
+  st.className = 'text-xs text-gray-400 truncate';
+
+  const llmProvider = document.getElementById('cfg-llm-provider').value || 'deepseek';
+  const llmMeta = _CFG_LLM_PROVIDERS.find(p => p.id === llmProvider) || _CFG_LLM_PROVIDERS[0];
+  const llmBlock = { model: document.getElementById('cfg-llm-model').value.trim() };
+  if (llmMeta.hasBase) llmBlock.baseUrl = document.getElementById('cfg-llm-baseUrl').value.trim();
+  const llmKey = document.getElementById('cfg-llm-apiKey').value.trim();
+  if (llmKey) llmBlock.apiKey = llmKey;
+
+  const visionBlock = {
+    provider: document.getElementById('cfg-vision-provider').value,
+    model: document.getElementById('cfg-vision-model').value.trim(),
+    baseUrl: document.getElementById('cfg-vision-baseUrl').value.trim(),
+  };
+  const visionKey = document.getElementById('cfg-vision-apiKey').value.trim();
+  if (visionKey) visionBlock.apiKey = visionKey;
+
+  const imageProvider = document.getElementById('cfg-image-provider').value;
+  const imageMeta = _CFG_IMAGE_PROVIDERS.find(p => p.id === imageProvider) || _CFG_IMAGE_PROVIDERS[0];
+  const skillsPatch = { image: { provider: imageProvider } };
+  if (imageProvider) {
+    const imgBlock = {};
+    if (imageMeta.hasModel) imgBlock.model = document.getElementById('cfg-image-model').value.trim();
+    if (imageMeta.hasBase) imgBlock.baseUrl = document.getElementById('cfg-image-baseUrl').value.trim();
+    const imgKey = document.getElementById('cfg-image-apiKey').value.trim();
+    if (imgKey) imgBlock.apiKey = imgKey;
+    if (imageProvider === 'comfyui') {
+      imgBlock.checkpoint = document.getElementById('cfg-comfy-checkpoint').value.trim();
+      imgBlock.identityWorkflow = document.getElementById('cfg-comfy-identityWorkflow').value.trim();
+      imgBlock.workflow = document.getElementById('cfg-comfy-workflow').value.trim();
+    }
+    skillsPatch[imageProvider] = imgBlock;
+  }
+
+  const tgUsersRaw = document.getElementById('cfg-tg-allowedUsers').value.trim();
+  const tgUsers = tgUsersRaw ? tgUsersRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
+
+  const runCmdRaw = document.getElementById('cfg-tools-runCommand').value;
+  const runCmdVal = runCmdRaw === 'true' ? true : runCmdRaw === 'false' ? false : 'auto';
+
+  // Intentionally omits Arsenal API keys (tavily, deepgram.apiKey, elevenlabs.apiKey)
+  // and Connections fields (channels.line.monthlyPushCap) so those stay single-source-of-truth.
+  const patch = {
+    proactive: {
+      enabled: document.getElementById('cfg-proactive-enabled').checked,
+      maxDaily: _reqInt('cfg-proactive-maxDaily', 6),
+      quietStart: _reqInt('cfg-proactive-quietStart', 0),
+      quietEnd: _reqInt('cfg-proactive-quietEnd', 8),
+      probMin: _reqFloat('cfg-proactive-probMin', 2 / 288),
+      probMax: _reqFloat('cfg-proactive-probMax', 5 / 288),
+      chatId: _optInt('cfg-proactive-chatId'),
+      lineUserId: document.getElementById('cfg-proactive-lineUserId').value.trim() || null,
+    },
+    selfie: {
+      enabled: document.getElementById('cfg-selfie-enabled').checked,
+      schedule: [..._cfgSelfieSlots],
+      maxDaily: _reqInt('cfg-selfie-maxDaily', 3),
+      proactiveProbability: (parseInt(document.getElementById('cfg-selfie-proactiveProbability').value, 10) || 0) / 100,
+      model: document.getElementById('cfg-selfie-model').value.trim() || null,
+      chatId: _optInt('cfg-selfie-chatId'),
+      lineUserId: document.getElementById('cfg-selfie-lineUserId').value.trim() || null,
+    },
+    llm: {
+      provider: llmProvider,
+      [llmProvider]: llmBlock,
+      vision: visionBlock,
+    },
+    skills: skillsPatch,
+    stt: {
+      provider: document.getElementById('cfg-stt-provider').value,
+      local: {
+        model: document.getElementById('cfg-stt-local-model').value,
+        device: document.getElementById('cfg-stt-local-device').value,
+        computeType: document.getElementById('cfg-stt-local-computeType').value,
+        language: document.getElementById('cfg-stt-local-language').value.trim() || 'auto',
+      },
+    },
+    deepgram: {
+      model: document.getElementById('cfg-deepgram-model').value.trim() || 'nova-2',
+      language: document.getElementById('cfg-deepgram-language').value.trim() || 'auto',
+    },
+    tts: {
+      provider: document.getElementById('cfg-tts-provider').value,
+      local: {
+        engine: document.getElementById('cfg-tts-local-engine').value,
+        voice: document.getElementById('cfg-tts-local-voice').value.trim(),
+        kokoroVoice: document.getElementById('cfg-tts-local-kokoroVoice').value.trim(),
+        kokoroLang: document.getElementById('cfg-tts-local-kokoroLang').value.trim(),
+      },
+    },
+    elevenlabs: {
+      voiceId: document.getElementById('cfg-elevenlabs-voiceId').value.trim(),
+      model: document.getElementById('cfg-elevenlabs-model').value.trim(),
+    },
+    channels: {
+      telegram: {
+        replyInKindVoice: document.getElementById('cfg-tg-replyInKindVoice').value,
+        voiceReplyMaxChars: _reqInt('cfg-tg-voiceReplyMaxChars', 350),
+        requireMention: document.getElementById('cfg-tg-requireMention').checked,
+        allowedUsers: tgUsers,
+      },
+      line: {
+        replyInKindVoice: document.getElementById('cfg-line-replyInKindVoice').value,
+        imageDebounceSec: _reqFloat('cfg-line-imageDebounceSec', 2.5),
+      },
+    },
+    agent: {
+      language: document.getElementById('cfg-agent-language').value,
+      maxParallelSkills: _reqInt('cfg-agent-maxParallelSkills', 5),
+      autoCompactThreshold: _reqInt('cfg-agent-autoCompactThreshold', 0),
+      wishlistEnabled: document.getElementById('cfg-agent-wishlistEnabled').checked,
+      bucketListEnabled: document.getElementById('cfg-agent-bucketListEnabled').checked,
+      verbose: document.getElementById('cfg-agent-verbose').checked,
+    },
+    tools: { runCommand: runCmdVal },
+    safety: { classifier: document.getElementById('cfg-safety-classifier').checked },
+    isolation: { perGroup: document.getElementById('cfg-isolation-perGroup').checked },
+    memory: {
+      consolidation: document.getElementById('cfg-memory-consolidation').checked,
+      overnightConsolidation: document.getElementById('cfg-memory-overnightConsolidation').checked,
+      overnightHour: _reqInt('cfg-memory-overnightHour', 3),
+      overnightArchiveDays: _reqInt('cfg-memory-overnightArchiveDays', 0),
+    },
+    storage: {
+      autoVacuumOnPrune: document.getElementById('cfg-storage-autoVacuumOnPrune').checked,
+      eventsRetentionDays: _reqInt('cfg-storage-eventsRetentionDays', 90),
+      turnsRetentionDays: _reqInt('cfg-storage-turnsRetentionDays', 365),
+    },
+    heartbeat: {
+      intervalSec: _reqInt('cfg-heartbeat-intervalSec', 60),
+      alertChatId: _optInt('cfg-heartbeat-alertChatId'),
+    },
+    concurrency: {
+      maxAgents: _reqInt('cfg-concurrency-maxAgents', 4),
+    },
+    quota: {
+      diskMb: _reqInt('cfg-quota-diskMb', 0),
+      dailyMessages: _reqInt('cfg-quota-dailyMessages', 0),
+      dailyPhotos: _reqInt('cfg-quota-dailyPhotos', 0),
+    },
+  };
+
+  try {
+    const r = await fetch('/api/config', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ patch, clearSecrets: Array.from(_cfgClearSecrets) }),
+    });
+    const res = await r.json();
+    if (!r.ok || res.ok === false) {
+      st.textContent = res.error || ('Save failed (HTTP ' + r.status + ')');
+      st.className = 'text-xs text-red-400 truncate';
+      btn.disabled = false;
+      return;
+    }
+    await loadAppSettings(true, false);
+    await refreshHeaderProvider();
+    _clearCfgStatusTimer();
+    st.textContent = 'Saved.';
+    st.className = 'text-xs text-emerald-400 truncate';
+    _cfgStatusTimer = setTimeout(() => {
+      if (st.textContent === 'Saved.') st.textContent = '';
+    }, 3000);
+  } catch (e) {
+    st.textContent = 'Network error: ' + e.message;
+    st.className = 'text-xs text-red-400 truncate';
+  } finally {
+    btn.disabled = false;
+  }
+}
 </script>
 
 <!-- ═══ Setup Wizard Modal ═══════════════════════════════════════════════ -->

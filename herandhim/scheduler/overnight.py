@@ -50,9 +50,13 @@ def register_overnight_consolidation(
         env="HERANDHIM_MEMORY_OVERNIGHT_CONSOLIDATION", default=False,
     )
     if not enabled:
-        logger.info(
-            "[Overnight] Disabled (memory.overnightConsolidation is off) — not registered."
-        )
+        if scheduler is not None and scheduler.get_job(JOB_ID) is not None:
+            scheduler.remove_job(JOB_ID)
+            logger.info("[Overnight] Unregistered nightly memory consolidation (%s).", JOB_ID)
+        else:
+            logger.info(
+                "[Overnight] Disabled (memory.overnightConsolidation is off) — not registered."
+            )
         return False
     if provider is None:
         logger.info("[Overnight] No LLM provider — not registered.")
