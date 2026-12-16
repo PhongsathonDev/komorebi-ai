@@ -1,0 +1,238 @@
+{
+  "country_code": "TH",
+  "country_name": "Thailand",
+  "language": "th",
+  "schema_version": 1,
+  "fixed_dates": [
+    {
+      "month": 1,
+      "day": 1,
+      "name": "New Year's Day",
+      "name_local": "วันขึ้นปีใหม่",
+      "type": "public",
+      "emoji": "🎉",
+      "significance": "เริ่มต้นปีใหม่ ส่งคำอวยพรและตั้งเป้าหมายร่วมกัน"
+    },
+    {
+      "month": 2,
+      "day": 14,
+      "name": "Valentine's Day",
+      "name_local": "วันวาเลนไทน์",
+      "type": "cultural",
+      "emoji": "💝",
+      "significance": "วันแห่งความรัก — โอกาสดีที่จะบอกรักหรือส่งข้อความหวานๆ ให้แฟน"
+    },
+    {
+      "month": 4,
+      "day": 6,
+      "name": "Chakri Memorial Day",
+      "name_local": "วันจักรี",
+      "type": "public",
+      "emoji": "🇹🇭",
+      "significance": "วันหยุดราชการของไทย ชวนคุยเรื่องพักผ่อนในวันหยุด"
+    },
+    {
+      "month": 4,
+      "day": 13,
+      "name": "Songkran Festival (Day 1)",
+      "name_local": "วันสงกรานต์ (วันมหาสงกรานต์)",
+      "type": "cultural",
+      "emoji": "💦",
+      "significance": "ปีใหม่ไทย วันผู้สูงอายุ กลับบ้านหาครอบครัวหรือเล่นน้ำสงกรานต์"
+    },
+    {
+      "month": 4,
+      "day": 14,
+      "name": "Songkran Festival (Family Day)",
+      "name_local": "วันสงกรานต์ (วันครอบครัว)",
+      "type": "cultural",
+      "emoji": "👨‍👩‍👧‍👦",
+      "significance": "วันครอบครัวของไทย รดน้ำดำหัวผู้ใหญ่และพักผ่อนช่วงสงกรานต์"
+    },
+    {
+      "month": 4,
+      "day": 15,
+      "name": "Songkran Festival (Day 3)",
+      "name_local": "วันสงกรานต์ (วันเถลิงศก)",
+      "type": "cultural",
+      "emoji": "🌊",
+      "significance": "วันสุดท้ายของช่วงสงกรานต์ ชวนคุยเรื่องการเดินทางกลับหรือพักผ่อน"
+    },
+    {
+      "month": 5,
+      "day": 1,
+      "name": "National Labour Day",
+      "name_local": "วันแรงงานแห่งชาติ",
+      "type": "public",
+      "emoji": "🛠️",
+      "significance": "วันหยุดของคนทำงาน ชวนพักผ่อนและถามไถ่เรื่องงาน"
+    },
+    {
+      "month": 5,
+      "day": 4,
+      "name": "Coronation Day",
+      "name_local": "วันฉัตรมงคล",
+      "type": "public",
+      "emoji": "🇹🇭",
+      "significance": "วันหยุดราชการของไทย"
+    },
+    {
+      "month": 6,
+      "day": 3,
+      "name": "H.M. Queen Suthida's Birthday",
+      "name_local": "วันเฉลิมพระชนมพรรษาสมเด็จพระนางเจ้าฯ พระบรมราชินี",
+      "type": "public",
+      "emoji": "💜",
+      "significance": "วันหยุดราชการของไทย"
+    },
+    {
+      "month": 7,
+      "day": 28,
+      "name": "H.M. King Maha Vajiralongkorn's Birthday",
+      "name_local": "วันเฉลิมพระชนมพรรษาพระบาทสมเด็จพระเจ้าอยู่หัว",
+      "type": "public",
+      "emoji": "💛",
+      "significance": "วันหยุดราชการของไทย"
+    },
+    {
+      "month": 8,
+      "day": 12,
+      "name": "Mother's Day",
+      "name_local": "วันแม่แห่งชาติ",
+      "type": "public",
+      "emoji": "🤍",
+      "significance": "วันแม่ของไทย นึกถึงความอบอุ่นในครอบครัว"
+    },
+    {
+      "month": 10,
+      "day": 23,
+      "name": "Chulalongkorn Day",
+      "name_local": "วันปิยมหาราช",
+      "type": "public",
+      "emoji": "🕯️",
+      "significance": "วันหยุดราชการของไทย"
+    },
+    {
+      "month": 12,
+      "day": 5,
+      "name": "Father's Day",
+      "name_local": "วันพ่อแห่งชาติ",
+      "type": "public",
+      "emoji": "💛",
+      "significance": "วันพ่อแห่งชาติของไทย"
+    },
+    {
+      "month": 12,
+      "day": 10,
+      "name": "Constitution Day",
+      "name_local": "วันรัฐธรรมนูญ",
+      "type": "public",
+      "emoji": "📜",
+      "significance": "วันหยุดราชการของไทย"
+    },
+    {
+      "month": 12,
+      "day": 25,
+      "name": "Christmas Day",
+      "name_local": "วันคริสต์มาส",
+      "type": "cultural",
+      "emoji": "🎄",
+      "significance": "บรรยากาศปลายปี ไฟประดับ อากาศเย็น ชวนคุยอบอุ่นๆ"
+    },
+    {
+      "month": 12,
+      "day": 31,
+      "name": "New Year's Eve",
+      "name_local": "วันสิ้นปี",
+      "type": "public",
+      "emoji": "🎆",
+      "significance": "คืนเคานต์ดาวน์ส่งท้ายปีเก่า ถามไถ่ว่าอยู่คนเดียวหรือออกไปฉลองที่ไหน"
+    }
+  ],
+  "movable_dates_by_year": {
+    "2026": [
+      {
+        "date": "2026-03-03",
+        "name": "Makha Bucha Day",
+        "name_local": "วันมาฆบูชา",
+        "type": "religious",
+        "emoji": "🪷",
+        "significance": "วันสำคัญทางพระพุทธศาสนา และเป็นวันหยุดยาว/วันพักผ่อน"
+      },
+      {
+        "date": "2026-05-31",
+        "name": "Visakha Bucha Day",
+        "name_local": "วันวิสาขบูชา",
+        "type": "religious",
+        "emoji": "🪷",
+        "significance": "วันสำคัญทางพระพุทธศาสนา"
+      },
+      {
+        "date": "2026-07-29",
+        "name": "Asalha Bucha Day",
+        "name_local": "วันอาสาฬหบูชา",
+        "type": "religious",
+        "emoji": "🪷",
+        "significance": "วันสำคัญทางพระพุทธศาสนา"
+      },
+      {
+        "date": "2026-07-30",
+        "name": "Buddhist Lent Day",
+        "name_local": "วันเข้าพรรษา",
+        "type": "religious",
+        "emoji": "🕯️",
+        "significance": "วันเข้าพรรษา"
+      },
+      {
+        "date": "2026-11-24",
+        "name": "Loy Krathong",
+        "name_local": "วันลอยกระทง",
+        "type": "cultural",
+        "emoji": "🏮",
+        "significance": "เทศกาลลอยกระทง ชวนคุยเรื่องลอยกระทงด้วยกัน หรือขอพรคืนวันเพ็ญ"
+      }
+    ],
+    "2027": [
+      {
+        "date": "2027-02-21",
+        "name": "Makha Bucha Day",
+        "name_local": "วันมาฆบูชา",
+        "type": "religious",
+        "emoji": "🪷",
+        "significance": "วันสำคัญทางพระพุทธศาสนา"
+      },
+      {
+        "date": "2027-05-20",
+        "name": "Visakha Bucha Day",
+        "name_local": "วันวิสาขบูชา",
+        "type": "religious",
+        "emoji": "🪷",
+        "significance": "วันสำคัญทางพระพุทธศาสนา"
+      },
+      {
+        "date": "2027-07-18",
+        "name": "Asalha Bucha Day",
+        "name_local": "วันอาสาฬหบูชา",
+        "type": "religious",
+        "emoji": "🪷",
+        "significance": "วันสำคัญทางพระพุทธศาสนา"
+      },
+      {
+        "date": "2027-07-19",
+        "name": "Buddhist Lent Day",
+        "name_local": "วันเข้าพรรษา",
+        "type": "religious",
+        "emoji": "🕯️",
+        "significance": "วันเข้าพรรษา"
+      },
+      {
+        "date": "2027-11-13",
+        "name": "Loy Krathong",
+        "name_local": "วันลอยกระทง",
+        "type": "cultural",
+        "emoji": "🏮",
+        "significance": "เทศกาลลอยกระทง ชวนคุยเรื่องลอยกระทงด้วยกัน หรือขอพรคืนวันเพ็ญ"
+      }
+    ]
+  }
+}
