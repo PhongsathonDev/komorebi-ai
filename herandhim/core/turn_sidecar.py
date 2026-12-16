@@ -23,6 +23,11 @@ _KEY_RE = re.compile(r"[^a-z0-9_]+")
 _VALID_COMPANION_EMOTIONS = frozenset({
     "warmth", "happy", "playful", "shy", "lonely", "sad", "hurt", "annoyed", "anxious",
 })
+_VALID_ATTUNEMENT_CATEGORIES = frozenset({
+    "tone", "cadence", "topic_affinity", "response_shape", "relational",
+})
+_VALID_ARC_ACTIONS = frozenset({"open", "update", "close"})
+_VALID_ARC_OWNERS = frozenset({"user", "relationship"})
 
 _SIDECAR_SYSTEM_PROMPT = """\
 You are a unified post-turn analysis sidecar for an AI companion chat.
@@ -48,7 +53,11 @@ Return:
   "confession_signal": true | false,
   "follow_up_hint": "",
   "arc_update": "",
-  "user_advice_given": false
+  "user_advice_given": false,
+  "current_read": {"tone": "", "cadence": "", "emotion": "", "direction": ""},
+  "attunement_observations": [],
+  "narrative_arc": {},
+  "crystallization_candidate": {}
 }
 
 Rules:
@@ -73,6 +82,23 @@ Rules:
   their own ongoing personal project/storyline this turn, otherwise "".
 - user_advice_given: true if the user gave concrete advice/suggestion about the companion's own
   ongoing personal task or dilemma, otherwise false.
+- current_read: brief read of the user RIGHT NOW:
+  tone (e.g. warm/tired/guarded/playful/anxious/neutral),
+  cadence (short_burst/steady/long_vent/sparse),
+  emotion (primary user feeling in 1-2 words),
+  direction (opening_up/seeking_comfort/bantering/venting/pulling_back/sharing_news).
+- attunement_observations: max 3 objects ONLY when there is concrete evidence in the user's message:
+  {"category": "tone"|"cadence"|"topic_affinity"|"response_shape"|"relational",
+   "key": "snake_case_pattern_key", "description": "concise habit/preference",
+   "evidence_quote": "EXACT verbatim substring copied from User message", "contradicts": false}.
+  NEVER invent or paraphrase evidence_quote — copy an exact substring from the user message or omit.
+- narrative_arc: {} unless a meaningful ongoing USER or RELATIONSHIP storyline opened, progressed,
+  or resolved/closed this turn (e.g. job interview, big project, exam, trip, conflict resolution):
+  {"action": "open"|"update"|"close", "owner": "user"|"relationship", "title": "short arc title",
+   "note": "brief update", "outcome": "brief final outcome if action=close else ''"}.
+- crystallization_candidate: {} on normal turns. ONLY populate for a genuinely rare, relationship-defining
+  moment (confession, deep vulnerability, major reconciliation, life milestone):
+  {"moment": "concise description", "why_it_matters": "relational significance", "resonance": 0.0-1.0}.
 """
 
 
@@ -101,6 +127,10 @@ class TurnSidecarResult:
     follow_up_hint: str = ""
     arc_update: str = ""
     user_advice_given: bool = False
+    current_read: dict[str, str] = field(default_factory=dict)
+    attunement_observations: list[dict[str, Any]] = field(default_factory=list)
+    narrative_arc: dict[str, str] = field(default_factory=dict)
+    crystallization_candidate: dict[str, Any] = field(default_factory=dict)
 
     @property
     def sentiment_target(self) -> str:
@@ -130,6 +160,10 @@ class TurnSidecarResult:
             "follow_up_hint": self.follow_up_hint,
             "arc_update": self.arc_update,
             "user_advice_given": self.user_advice_given,
+            "current_read": dict(self.current_read),
+            "attunement_observations": [dict(o) for o in self.attunement_observations],
+            "narrative_arc": dict(self.narrative_arc),
+            "crystallization_candidate": dict(self.crystallization_candidate),
         }
 
 
@@ -212,6 +246,71 @@ class TurnSidecar:
         arc_update = str(data.get("arc_update", "") or "").strip()[:200]
         user_advice_given = bool(data.get("user_advice_given", False))
 
+        # 7.1 CurrentRead
+        raw_read = data.get("current_read")
+        current_read: dict[str, str] = {}
+        if isinstance(raw_read, dict):
+            for rk in ("tone", "cadence", "emotion", "direction"):
+                rv = str(raw_read.get(rk, "") or "").strip()[:48]
+                if rv:
+                    current_read[rk] = rv
+
+        # 7.1 Attunement observations (verbatim quote validated later by AttunementStore)
+        raw_obs = data.get("attunement_observations") or []
+        attunement_observations: list[dict[str, Any]] = []
+        if isinstance(raw_obs, list):
+            for item in raw_obs[:3]:
+                if not isinstance(item, dict):
+                    continue
+                cat = str(item.get("category", "") or "").strip().lower()
+                key = _normalize_fact_key(str(item.get("key", "")))
+                desc = str(item.get("description", "") or "").strip()[:180]
+                quote = str(item.get("evidence_quote", "") or "").strip()[:200]
+                if cat in _VALID_ATTUNEMENT_CATEGORIES and key and desc and quote:
+                    attunement_observations.append({
+                        "category": cat,
+                        "key": key,
+                        "description": desc,
+                        "evidence_quote": quote,
+                        "contradicts": bool(item.get("contradicts", False)),
+                    })
+
+        # 7.2 Narrative arc update
+        raw_arc = data.get("narrative_arc")
+        narrative_arc: dict[str, str] = {}
+        if isinstance(raw_arc, dict):
+            action = str(raw_arc.get("action", "") or "").strip().lower()
+            title = str(raw_arc.get("title", "") or "").strip()[:120]
+            if action in _VALID_ARC_ACTIONS and title:
+                owner = str(raw_arc.get("owner", "user") or "user").strip().lower()
+                if owner not in _VALID_ARC_OWNERS:
+                    owner = "user"
+                narrative_arc = {
+                    "action": action,
+                    "owner": owner,
+                    "title": title,
+                    "note": str(raw_arc.get("note", "") or "").strip()[:200],
+                    "outcome": str(raw_arc.get("outcome", "") or "").strip()[:200],
+                }
+
+        # 7.3 Soul crystallization candidate
+        raw_crys = data.get("crystallization_candidate")
+        crystallization_candidate: dict[str, Any] = {}
+        if isinstance(raw_crys, dict):
+            moment = str(raw_crys.get("moment", "") or "").strip()[:220]
+            why = str(raw_crys.get("why_it_matters", "") or "").strip()[:240]
+            try:
+                res = float(raw_crys.get("resonance", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                res = 0.0
+            res = max(0.0, min(1.0, res))
+            if moment and why and res > 0.0:
+                crystallization_candidate = {
+                    "moment": moment,
+                    "why_it_matters": why,
+                    "resonance": round(res, 3),
+                }
+
         return TurnSidecarResult(
             sentiment=sentiment,
             intensity=intensity,
@@ -229,6 +328,10 @@ class TurnSidecar:
             follow_up_hint=follow_up_hint,
             arc_update=arc_update,
             user_advice_given=user_advice_given,
+            current_read=current_read,
+            attunement_observations=attunement_observations,
+            narrative_arc=narrative_arc,
+            crystallization_candidate=crystallization_candidate,
         )
 
     @classmethod

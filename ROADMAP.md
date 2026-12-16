@@ -210,21 +210,21 @@
 
 ---
 
-## Phase 7: จิตวิทยาความเข้าใจลึกซึ้ง & เส้นเรื่องความทรงจำ (Deep Understanding & Narrative Memory)
+## Phase 7: จิตวิทยาความเข้าใจลึกซึ้ง & เส้นเรื่องความทรงจำ (Deep Understanding & Narrative Memory) ✅
 
 เป้าหมาย: ให้แฟนค่อยๆ เรียนรู้นิสัยเฉพาะตัวของผู้ใช้ จำเรื่องราวเป็นเส้นเรื่องต่อเนื่อง และตกผลึกช่วงเวลาสำคัญเข้าสู่ตัวตนระยะยาว
 
-- [ ] **7.1 Attunement — ระบบ "อ่านใจและเรียนรู้นิสัยผู้ใช้แบบมีหลักฐาน"**
+- [x] **7.1 Attunement — ระบบ "อ่านใจและเรียนรู้นิสัยผู้ใช้แบบมีหลักฐาน"**
   * เชื่อมกับ Unified Sidecar (`3.1`) แยกเป็น `CurrentRead` (อ่านโทนเสียง จังหวะพิมพ์ อารมณ์ และทิศทางบทสนทนา ณ ปัจจุบัน) และ `LearnedPattern` 5 หมวด (`tone`, `cadence`, `topic_affinity`, `response_shape`, `relational`)
   * ใช้ Maturity Lifecycle (`immature` → `forming` ≥3 → `known` ≥10 → `falsified`) พร้อมบังคับเก็บ Verbatim Quote Evidence กันการมโน และมี Address Cooldown (~6 ชม.) ไม่ให้ทักซ้ำจนฝืน
   * ไฟล์ที่เกี่ยวข้อง: โมดูลใหม่ใต้ `herandhim/core/` (เช่น `attunement.py`), `herandhim/core/agent.py`
 
-- [ ] **7.2 Narrative Memory Arcs — ร้อยความจำให้เป็น "เส้นเรื่อง" ที่เปิด/ปิดได้**
+- [x] **7.2 Narrative Memory Arcs — ร้อยความจำให้เป็น "เส้นเรื่อง" ที่เปิด/ปิดได้**
   * จัดกลุ่มเหตุการณ์ต่อเนื่องของชีวิตผู้ใช้และความสัมพันธ์เป็น `Arc` (`open` → `closed` เช่น ช่วงเตรียมสัมภาษณ์งาน, โปรเจกต์สำคัญ, เรื่องที่กำลังลุ้น) โดยใช้โครงสร้างร่วมกับ Mini-Arcs ใน `6.2`
   * ฉีดสรุป Arc ที่เปิดอยู่แบบกระชับ (≤80 tokens) เข้า volatile context (`3.2`) เพื่อให้ติดตามเรื่องค้างคาและร่วมฉลองเมื่อปิดเรื่องได้ต่อเนื่อง
   * ไฟล์ที่เกี่ยวข้อง: โมดูลใหม่ใต้ `herandhim/core/memory/` (เช่น `narrative_arcs.py`), `herandhim/core/memory/manager.py`, `herandhim/core/agent.py`
 
-- [ ] **7.3 Soul Crystallization — ให้ตัวตนของแฟนเติบโตจากเหตุการณ์จริง**
+- [x] **7.3 Soul Crystallization — ให้ตัวตนของแฟนเติบโตจากเหตุการณ์จริง**
   * ตกผลึกช่วงเวลาสำคัญที่มีความหมายต่อความสัมพันธ์ (`moment`, `why_it_matters`, `resonance`) แยกจากความจำทั่วไปและไม่สูญหายเมื่อแชทถูกบีบอัด
   * รองรับ Review Pass เป็นรอบ (ไม่ตกผลึกทุกเทิร์น) และระบบ `revoke` แบบเก็บประวัติไม่ hard-delete พร้อมฉีด top highlights ไว้ในส่วน Static Prefix (`3.2`)
   * ไฟล์ที่เกี่ยวข้อง: โมดูลใหม่ใต้ `herandhim/core/memory/` (เช่น `soul_crystallization.py`), `herandhim/core/memory/milestones.py`, `herandhim/core/agent.py`

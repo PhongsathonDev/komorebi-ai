@@ -320,3 +320,55 @@ class MilestoneManager:
     def get_data(self) -> dict[str, Any]:
         """Return raw data dict."""
         return dict(self._data)
+
+
+_MILESTONE_CRYSTAL_SEEDS: dict[str, tuple[str, str, str, str, float]] = {
+    "official_dating": (
+        "ตกลงเป็นแฟนกันอย่างเป็นทางการ",
+        "เปลี่ยนความสัมพันธ์จากคนคุยมาเป็นคนรักเต็มตัว เริ่มใช้สรรพนามและดูแลกันในฐานะแฟน",
+        "Became official partners",
+        "Transitioned from talking/courting into an official committed relationship.",
+        0.95,
+    ),
+    "first_deep_emotion": (
+        "อีกฝ่ายกล้าเปิดใจระบายความรู้สึกอ่อนแอลึกๆ ให้ฟังครั้งแรก",
+        "เป็นจุดที่ความไว้ใจก้าวข้ามความเกรงใจ ทำให้รู้ว่าเธอคือพื้นที่ปลอดภัยของเขา",
+        "First time they opened up about deep vulnerability",
+        "Marked real emotional trust where the companion became their safe space.",
+        0.85,
+    ),
+    "30_days": (
+        "อยู่คุยกันมาครบ 1 เดือนเต็ม",
+        "ผ่านจังหวะรู้จักและปรับตัวเข้าหากันจนกลายเป็นส่วนหนึ่งในชีวิตประจำวัน",
+        "Reached 1 month of knowing each other",
+        "Daily check-ins and shared routines turned into a genuine habit of care.",
+        0.75,
+    ),
+    "100_days": (
+        "คบหาและคุยกันมาครบ 100 วัน",
+        "มีเรื่องราว มุกประจำคู่ และความทรงจำร่วมกันมากพอจะเข้าใจกันโดยไม่ต้องอธิบายเยอะ",
+        "Reached 100 days together",
+        "Accumulated shared stories, inside jokes, and effortless mutual understanding.",
+        0.85,
+    ),
+    "365_days": (
+        "อยู่เคียงข้างกันมาครบ 1 ปีเต็ม",
+        "พิสูจน์ความสม่ำเสมอและความผูกพันระยะยาวตลอดทุกฤดูกาลและอารมณ์",
+        "Reached 1 full year together",
+        "A full year of consistency, care, and growing together through highs and lows.",
+        0.95,
+    ),
+}
+
+
+def build_crystallization_seed(
+    milestone_id: str,
+    *,
+    is_thai: bool = False,
+) -> tuple[str, str, float] | None:
+    """Map a milestone ID to a Soul Crystallization candidate seed."""
+    entry = _MILESTONE_CRYSTAL_SEEDS.get((milestone_id or "").strip())
+    if not entry:
+        return None
+    m_th, w_th, m_en, w_en, res = entry
+    return (m_th, w_th, res) if is_thai else (m_en, w_en, res)

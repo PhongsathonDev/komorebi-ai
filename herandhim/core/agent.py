@@ -241,6 +241,8 @@ class Agent:
         self._last_influence_hints = None
         self._last_body_energy: int = 7
         self._pending_diary_ts: str | None = None
+        self._pending_attunement_ids: list[str] = []
+        self._pending_celebrated_arc_ids: list[str] = []
         self.idle_only_compaction: bool = config.get_bool(
             "agent", "idleOnlyCompaction", default=True,
         )
@@ -410,6 +412,16 @@ class Agent:
         profile_section = f"\n\n## Life Background & Profile\n{self.profile_instruction}" if self.profile_instruction else ""
         tools_section = f"\n\n## Local Notes (TOOLS.md)\n{self.tools_notes}" if self.tools_notes else ""
 
+        _chat_lang_early = config.get_str("agent", "language", default="en") or "en"
+        crystals_section = ""
+        try:
+            if hasattr(self, "memory") and hasattr(self.memory, "soul_crystals"):
+                crystals_section = self.memory.soul_crystals.format_static_prefix(
+                    is_thai=(_chat_lang_early == "th"),
+                )
+        except Exception:
+            pass
+
         web_search_section = ""
         if self._web_search_enabled:
             web_search_section = """
@@ -469,7 +481,7 @@ class Agent:
             "disabled on this install — skills that need to run a script are unavailable; "
             "say so plainly if asked, in character)"
         )
-        system_msg = f"""{identity_lead}{bot_name}{lang_directive}{soul_section}{persona_section}{profile_section}{tools_section}
+        system_msg = f"""{identity_lead}{bot_name}{lang_directive}{soul_section}{persona_section}{profile_section}{crystals_section}{tools_section}
 
 ### Tools
 {primitives_line}
@@ -778,9 +790,19 @@ Don't repeat this if `bot_name` already exists in memory.
             except Exception:
                 pass
 
-        self.messages.append({"role": "system", "content": system_msg})
+        if self.messages and self.messages[0].get("role") == "system":
+            self.messages[0]["content"] = system_msg
+        else:
+            self.messages.insert(0, {"role": "system", "content": system_msg})
         if self.verbose:
             logger.debug("System prompt built. Skill catalog: %d skills.", len(self._registry.discover()))
+
+    def _refresh_static_system_prompt(self) -> None:
+        """Rebuild the static prefix in-place (e.g. after Soul Crystallization)."""
+        try:
+            self._init_system_prompt()
+        except Exception:
+            logger.debug("Failed to refresh static system prompt", exc_info=True)
 
     # ── Tool management ───────────────────────────────────────────────────────
 
@@ -1404,6 +1426,9 @@ Don't repeat this if `bot_name` already exists in memory.
                 "ja": "日本語", "ko": "한국어", "es": "Español",
                 "fr": "Français", "de": "Deutsch"}.get(_ll, _ll)
 
+        self._pending_attunement_ids = []
+        self._pending_celebrated_arc_ids = []
+
         blocks: list[tuple[int, str]] = []
 
         def _add(prio: int, text: str) -> None:
@@ -1787,6 +1812,25 @@ Don't repeat this if `bot_name` already exists in memory.
                     _cast_dir = SideCastStore().format_for_volatile(lang=_ll)
                     if _cast_dir:
                         _add(3, _cast_dir)
+
+                # Phase 7.1 Attunement & 7.2 Narrative Memory Arcs
+                if not crisis_active and hasattr(self, "memory"):
+                    if hasattr(self.memory, "attunement"):
+                        _att_dir, _att_ids = self.memory.attunement.build_attunement_directive(
+                            is_thai=(_ll == "th"),
+                        )
+                        if _att_dir:
+                            _add(2, _att_dir)
+                            self._pending_attunement_ids = _att_ids
+                    if hasattr(self.memory, "narrative_arcs"):
+                        _nar_dir, _nar_celeb = self.memory.narrative_arcs.format_for_volatile(
+                            is_thai=(_ll == "th"),
+                            max_tokens=80,
+                            now=bot_now,
+                        )
+                        if _nar_dir:
+                            _add(2, _nar_dir)
+                            self._pending_celebrated_arc_ids = _nar_celeb
             except Exception:
                 pass
         except Exception:
@@ -2165,9 +2209,12 @@ Don't repeat this if `bot_name` already exists in memory.
                     pass
 
             # Milestone Gate (4.3): confirm dating + record anniversary when accepted
+            _is_th_lang = (config.get_str("agent", "language", default="en") or "en") == "th"
+            _newly_seeded_milestones: list[str] = []
             if parsed.confession_signal and self.memory.relationship.can_accept_confession():
                 if self.memory.relationship.confirm_dating():
                     anniv = self.memory.milestones.set_dating_anniversary()
+                    _newly_seeded_milestones.append("official_dating")
                     try:
                         from . import lang as _lang
                         from .personal_dates import PersonalDates
@@ -2219,6 +2266,8 @@ Don't repeat this if `bot_name` already exists in memory.
 
             # Check for deep emotion
             if sentiment == "negative" and intensity > 0.7:
+                if not self.memory.milestones.get_data().get("deep_emotion_detected"):
+                    _newly_seeded_milestones.append("first_deep_emotion")
                 self.memory.milestones.set_deep_emotion_detected()
 
             # Check milestones — use a cache-friendly count (len of storage data dict, not file)
@@ -2231,6 +2280,45 @@ Don't repeat this if `bot_name` already exists in memory.
             if triggered and self.verbose:
                 for msg in triggered:
                     logger.info("[SoulMate Milestone] %s", msg)
+
+            # Phase 7.1 Attunement, 7.2 Narrative Arcs, 7.3 Soul Crystallization
+            if hasattr(self.memory, "attunement"):
+                try:
+                    self.memory.attunement.apply_sidecar(parsed, user_input)
+                except Exception:
+                    pass
+
+            if getattr(parsed, "narrative_arc", None) and hasattr(self.memory, "narrative_arcs"):
+                try:
+                    self.memory.narrative_arcs.apply_sidecar_update(parsed.narrative_arc)
+                except Exception:
+                    pass
+
+            if hasattr(self.memory, "soul_crystals"):
+                try:
+                    self.memory.soul_crystals.record_turn()
+                    crys = getattr(parsed, "crystallization_candidate", None) or {}
+                    if crys.get("moment") and crys.get("why_it_matters"):
+                        self.memory.soul_crystals.queue_candidate(
+                            crys["moment"],
+                            crys["why_it_matters"],
+                            float(crys.get("resonance") or 0.0),
+                            source="sidecar",
+                        )
+                    if _newly_seeded_milestones:
+                        from .memory.milestones import build_crystallization_seed
+                        for mid in _newly_seeded_milestones:
+                            seed = build_crystallization_seed(mid, is_thai=_is_th_lang)
+                            if seed:
+                                self.memory.soul_crystals.queue_candidate(
+                                    seed[0], seed[1], seed[2], source=f"milestone:{mid}",
+                                )
+                    if self.memory.soul_crystals.should_run_review():
+                        promoted = self.memory.soul_crystals.run_review_pass(provider=None)
+                        if promoted:
+                            self._refresh_static_system_prompt()
+                except Exception:
+                    pass
 
         except Exception:
             logger.debug("Affect persistence failed (non-fatal)", exc_info=True)
@@ -2274,6 +2362,8 @@ Don't repeat this if `bot_name` already exists in memory.
         self._pending_attachments.clear()
         self._last_user_high_distress = False
         self._pending_diary_ts = None
+        self._pending_attunement_ids.clear()
+        self._pending_celebrated_arc_ids.clear()
         self._absence_hours = 0.0
         self._session_start_ts = time.time()
         self._init_system_prompt()
@@ -2462,6 +2552,20 @@ Don't repeat this if `bot_name` already exists in memory.
             except Exception:
                 pass
             self._pending_diary_ts = None
+
+        if getattr(self, "_pending_attunement_ids", None) and hasattr(self, "memory") and hasattr(self.memory, "attunement"):
+            try:
+                self.memory.attunement.mark_addressed(self._pending_attunement_ids)
+            except Exception:
+                pass
+            self._pending_attunement_ids = []
+
+        if getattr(self, "_pending_celebrated_arc_ids", None) and hasattr(self, "memory") and hasattr(self.memory, "narrative_arcs"):
+            try:
+                self.memory.narrative_arcs.mark_celebrated(self._pending_celebrated_arc_ids)
+            except Exception:
+                pass
+            self._pending_celebrated_arc_ids = []
 
         self._update_affect(user_input, response_text)
         self._maybe_clear_history_after_turn()

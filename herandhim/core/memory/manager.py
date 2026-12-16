@@ -47,12 +47,15 @@ import re
 import tempfile
 import threading
 
+from ..attunement import AttunementStore
 from ..emotion_state import EmotionalState
 from ..reflex import ReflexStore
 from ..retrieval.retriever import HybridRetriever
 from .conflict import ConflictStore
 from .emotional_graph import EmotionalGraph, RelationshipStore
 from .milestones import MilestoneManager
+from .narrative_arcs import NarrativeArcStore
+from .soul_crystallization import SoulCrystallizationStore
 from .storage import MemoryStorage
 from .temporal_index import TemporalMemoryIndex
 
@@ -117,10 +120,13 @@ class MemoryManager:
         self.emotional_graph = EmotionalGraph(_affect_dir)
         self.relationship = RelationshipStore(_affect_dir)
         self.emotion_state = EmotionalState(_affect_dir)
+        self.attunement = AttunementStore(_affect_dir)
         self.conflict = ConflictStore(_rel_dir)
         self.reflex = ReflexStore(_affect_dir)
         self.timeline = TemporalMemoryIndex(_memory_dir)
+        self.narrative_arcs = NarrativeArcStore(_memory_dir)
         self.milestones = MilestoneManager(_rel_dir)
+        self.soul_crystals = SoulCrystallizationStore(_rel_dir)
 
         # Companion self-facts (things the companion revealed/improvised about
         # themselves so they never contradict their own past statements).
