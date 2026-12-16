@@ -25,11 +25,12 @@ import json
 import logging
 import os
 import re
-import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
+
+from .jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -302,14 +303,7 @@ class AttunementStore:
             "current_read": self._current_read.to_dict(),
             "patterns": [p.to_dict() for p in self._patterns.values()],
         }
-        try:
-            fd, tmp = tempfile.mkstemp(prefix=".attunement.", suffix=".json", dir=os.path.dirname(self._path))
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, ensure_ascii=False, indent=2)
-                fh.write("\n")
-            os.replace(tmp, self._path)
-        except OSError as exc:
-            logger.warning("[attunement] failed to save state: %s", exc)
+        atomic_write_json(self._path, payload)
 
     # ── CurrentRead API ──────────────────────────────────────────────────────
 

@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import tempfile
 import threading
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -24,6 +23,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .. import timectx
+from ..jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -160,14 +160,7 @@ class NarrativeArcStore:
             keep_closed = max(0, MAX_TOTAL_ARCS - len(open_arcs))
             self._arcs = open_arcs + closed_arcs[-keep_closed:]
         payload = {"arcs": [a.to_dict() for a in self._arcs]}
-        try:
-            fd, tmp = tempfile.mkstemp(prefix=".narrative_arcs.", suffix=".json", dir=os.path.dirname(self._path))
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, ensure_ascii=False, indent=2)
-                fh.write("\n")
-            os.replace(tmp, self._path)
-        except OSError as exc:
-            logger.warning("[narrative_arcs] failed to save: %s", exc)
+        atomic_write_json(self._path, payload)
 
     def _find_match_locked(
         self,

@@ -11,10 +11,67 @@ import json
 import logging
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
+
+
+def atomic_replace(
+    src: str | Path,
+    dst: str | Path,
+    *,
+    retries: int = 5,
+    base_delay: float = 0.02,
+) -> None:
+    """Replace *dst* with *src*, retrying transient Windows PermissionError locks."""
+    src_p = str(src)
+    dst_p = str(dst)
+    for attempt in range(max(1, retries)):
+        try:
+            os.replace(src_p, dst_p)
+            return
+        except PermissionError:
+            if attempt >= retries - 1:
+                raise
+            time.sleep(base_delay * (attempt + 1))
+
+
+def atomic_write_json(
+    path: str | Path,
+    payload: Any,
+    *,
+    indent: int = 2,
+    trailing_newline: bool = True,
+) -> bool:
+    """Atomically write *payload* as UTF-8 JSON via a same-dir temp file."""
+    p = str(path)
+    parent = os.path.dirname(p) or "."
+    os.makedirs(parent, exist_ok=True)
+    tmp_path: str | None = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix=".json_", suffix=".tmp", dir=parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=indent)
+            if trailing_newline:
+                f.write("\n")
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        atomic_replace(tmp_path, p)
+        tmp_path = None
+        return True
+    except (OSError, TypeError, ValueError) as exc:
+        logger.warning("[JSON] Atomic write failed for %s: %s", p, exc)
+        if tmp_path and os.path.isfile(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        return False
 
 
 def read_jsonl(
@@ -102,7 +159,7 @@ def rewrite_jsonl_atomic(path: str | Path, items: Iterable[dict[str, Any]]) -> b
                 os.fsync(f.fileno())
             except OSError:
                 pass
-        os.replace(tmp_path, p)
+        atomic_replace(tmp_path, p)
         tmp_path = None
         return True
     except (OSError, TypeError, ValueError) as exc:
@@ -157,6 +214,8 @@ def inspect_jsonl_health(path: str | Path) -> dict[str, int]:
 
 __all__ = [
     "append_jsonl",
+    "atomic_replace",
+    "atomic_write_json",
     "count_jsonl_lines",
     "inspect_jsonl_health",
     "read_jsonl",

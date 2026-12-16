@@ -19,10 +19,12 @@ What this class is NOT responsible for
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FuturesTimeout
@@ -75,6 +77,54 @@ VOLATILE_PREFIX = "[[VOLATILE]]"
 def _volatile_system(content: str) -> dict:
     """Wrap content as a system message marked volatile (not cached)."""
     return {"role": "system", "content": VOLATILE_PREFIX + content}
+
+
+class _ThaiStreamSanitizer:
+    """Line-buffered Thai anti-slop filter for streaming ``on_token`` callbacks."""
+
+    def __init__(self, on_token: Any) -> None:
+        self._on_token = on_token
+        self._buf = ""
+        self._raw_parts: list[str] = []
+        self._emitted_any = False
+        self._pending_nl = 0
+
+    def feed(self, chunk: str) -> None:
+        if not chunk:
+            return
+        self._raw_parts.append(chunk)
+        self._buf += chunk
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            self._emit_line(line, had_newline=True)
+
+    def _emit_line(self, line: str, *, had_newline: bool) -> None:
+        from .thai_style import clean_thai_ai_slop
+
+        cleaned = clean_thai_ai_slop(line, allow_empty=True)
+        if cleaned:
+            prefix = "\n" * min(2, self._pending_nl) if self._emitted_any else ""
+            self._on_token(prefix + cleaned)
+            self._emitted_any = True
+            self._pending_nl = 1 if had_newline else 0
+        elif had_newline and self._emitted_any:
+            if not line.strip():
+                self._pending_nl = min(2, self._pending_nl + 1)
+            else:
+                self._pending_nl = max(1, self._pending_nl)
+
+    def flush(self) -> None:
+        if self._buf:
+            tail = self._buf
+            self._buf = ""
+            self._emit_line(tail, had_newline=False)
+        if not self._emitted_any and self._raw_parts:
+            raw = "".join(self._raw_parts).strip()
+            if raw:
+                self._on_token(raw)
+                self._emitted_any = True
+        self._raw_parts.clear()
+        self._pending_nl = 0
 
 
 def _load_text_dir_or_file(path: str | None, label: str = "File") -> str:
@@ -266,6 +316,7 @@ class Agent:
             "agent", "maxParallelSkills", default=5,
         )
         self._bg_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="agent-bg")
+        self._affect_lock = threading.Lock()
 
         # Memory — with optional global fallback for per-group isolation
         mem_dir = memory_dir or config.get("memory", "dir", env="HERANDHIM_MEMORY_DIR")
@@ -394,6 +445,30 @@ class Agent:
 
     # ── Initialisation ────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _configured_lang() -> str:
+        """Return configured chat language preserving region casing (e.g. 'th', 'zh-TW')."""
+        lang_code = config.get_str("agent", "language", default="")
+        if not lang_code:
+            lang_code = config.get_str("companion", "userLanguage", default="en")
+        return lang_code or "en"
+
+    @staticmethod
+    def _is_thai_lang(code: str) -> bool:
+        return (code or "").strip().lower().startswith("th")
+
+    def _is_thai_companion(self) -> bool:
+        return (
+            self._is_thai_lang(self._configured_lang())
+            and bool(self.soul_instruction or self.persona_instruction)
+        )
+
+    def _clear_pending_volatile_acks(self) -> None:
+        self._pending_diary_ts = None
+        self._pending_attunement_ids = []
+        self._pending_celebrated_arc_ids = []
+        self._pending_joke_ids = []
+
     def _init_system_prompt(self) -> None:
         """
         Build the initial system message with three-tier skill loading.
@@ -414,12 +489,12 @@ class Agent:
         profile_section = f"\n\n## Life Background & Profile\n{self.profile_instruction}" if self.profile_instruction else ""
         tools_section = f"\n\n## Local Notes (TOOLS.md)\n{self.tools_notes}" if self.tools_notes else ""
 
-        _chat_lang_early = config.get_str("agent", "language", default="en") or "en"
+        _chat_lang_early = self._configured_lang()
         crystals_section = ""
         try:
             if hasattr(self, "memory") and hasattr(self.memory, "soul_crystals"):
                 crystals_section = self.memory.soul_crystals.format_static_prefix(
-                    is_thai=(_chat_lang_early == "th"),
+                    is_thai=self._is_thai_lang(_chat_lang_early),
                 )
         except Exception:
             pass
@@ -443,7 +518,7 @@ class Agent:
 
         # Configured chat language — wizard writes this from userLanguage.
         # Feeds the "Language lock" rule further down in the system prompt.
-        _chat_lang = config.get_str("agent", "language", default="en") or "en"
+        _chat_lang = self._configured_lang()
         _lang_label = {
             "th": "Thai (ภาษาไทย)",
             "en": "English", "zh-CN": "Simplified Chinese (简体中文)",
@@ -793,7 +868,7 @@ Don't repeat this if `bot_name` already exists in memory.
                 pass
 
         if self.messages and self.messages[0].get("role") == "system":
-            self.messages[0]["content"] = system_msg
+            self.messages[0] = {"role": "system", "content": system_msg}
         else:
             self.messages.insert(0, {"role": "system", "content": system_msg})
         if self.verbose:
@@ -1396,14 +1471,13 @@ Don't repeat this if `bot_name` already exists in memory.
         return ""
 
     @staticmethod
-    def _apply_volatile_budget(blocks: list[tuple[int, str]], max_chars: int) -> str:
-        """Assemble volatile blocks within *max_chars* by dropping lower-priority blocks.
-
-        Priority 0 blocks are always preserved (safety, language lock, real-time clock).
-        Higher priority numbers (1 -> 2 -> 3) are included if space permits.
-        """
+    def _select_volatile_blocks(
+        blocks: list[tuple[int, str]], max_chars: int,
+    ) -> tuple[str, set[int]]:
+        """Assemble volatile blocks within *max_chars* and return ``(text, kept_indices)``."""
         if max_chars <= 0:
-            return "\n".join(text for _, text in blocks)
+            kept_all = {idx for idx, (_, text) in enumerate(blocks) if text}
+            return "\n".join(text for _, text in blocks), kept_all
 
         indexed = list(enumerate(blocks))
         kept: dict[int, str] = {}
@@ -1430,7 +1504,18 @@ Don't repeat this if `bot_name` already exists in memory.
                         kept[idx] = text[: remaining - 16].rstrip() + "\n…(trimmed)"
                         used = max_chars
 
-        return "\n".join(kept[idx] for idx, _ in indexed if idx in kept)
+        text_out = "\n".join(kept[idx] for idx, _ in indexed if idx in kept)
+        return text_out, set(kept.keys())
+
+    @classmethod
+    def _apply_volatile_budget(cls, blocks: list[tuple[int, str]], max_chars: int) -> str:
+        """Assemble volatile blocks within *max_chars* by dropping lower-priority blocks.
+
+        Priority 0 blocks are always preserved (safety, language lock, real-time clock).
+        Higher priority numbers (1 -> 2 -> 3) are included if space permits.
+        """
+        text_out, _ = cls._select_volatile_blocks(blocks, max_chars)
+        return text_out
 
     def _build_volatile_context(self) -> str:
         """Assemble per-turn context: current time + today's plan + memory snapshot.
@@ -1464,19 +1549,29 @@ Don't repeat this if `bot_name` already exists in memory.
                 f"{dt.strftime('%H:%M')} (= {hour12}:{dt.strftime('%M')} {ampm}, {phase})"
             )
 
-        _ll = config.get_str("agent", "language", default="en") or "en"
+        _ll = self._configured_lang()
+        _is_th = self._is_thai_lang(_ll)
         _lln = {"th": "ภาษาไทย", "en": "English", "zh-CN": "简体中文", "zh-TW": "繁體中文",
                 "ja": "日本語", "ko": "한국어", "es": "Español",
                 "fr": "Français", "de": "Deutsch"}.get(_ll, _ll)
 
-        self._pending_attunement_ids = []
-        self._pending_celebrated_arc_ids = []
+        self._clear_pending_volatile_acks()
 
         blocks: list[tuple[int, str]] = []
+        _candidate_diary_idx: int | None = None
+        _candidate_diary_ts: str | None = None
+        _candidate_att_idx: int | None = None
+        _candidate_att_ids: list[str] = []
+        _candidate_arc_idx: int | None = None
+        _candidate_arc_ids: list[str] = []
+        _candidate_joke_idx: int | None = None
+        _candidate_joke_ids: list[str] = []
 
-        def _add(prio: int, text: str) -> None:
+        def _add(prio: int, text: str) -> int | None:
             if text and text.strip():
                 blocks.append((prio, text))
+                return len(blocks) - 1
+            return None
 
         # Crisis safety override — highest priority (inserted at front later if triggered)
         crisis_block = ""
@@ -1708,7 +1803,7 @@ Don't repeat this if `bot_name` already exists in memory.
                 _first_meet_active = True
                 from .first_meet import build_first_meet_directive
                 fm = build_first_meet_directive(
-                    user_turns, stage, is_thai=(_ll == "th"),
+                    user_turns, stage, is_thai=_is_th,
                 )
                 if fm:
                     _add(1, fm)
@@ -1743,7 +1838,7 @@ Don't repeat this if `bot_name` already exists in memory.
                 _care_note = (
                     "💛 ผู้ใช้กำลังเครียดหรือทุกข์ใจหนักอยู่ตอนนี้ — ให้ความสำคัญกับการรับฟัง ปลอบโยน และอยู่ข้างๆ ก่อน "
                     "อย่าเพิ่งชวนทะเลาะหรืองอนใส่"
-                    if _ll == "th"
+                    if _ll.lower().startswith("th")
                     else
                     "💛 User is in high emotional distress right now — prioritize empathy, warmth, "
                     "and listening. Suspend any personal pouting or conflict."
@@ -1754,7 +1849,7 @@ Don't repeat this if `bot_name` already exists in memory.
                     c_state = self.memory.conflict.get_state(sensitivity=_sens)
                     _conflict_status = str(c_state.get("status", "none"))
                     c_dir = self.memory.conflict.build_conflict_directive(
-                        is_thai=(_ll == "th"),
+                        is_thai=_is_th,
                         sensitivity=_sens,
                     )
                     if c_dir:
@@ -1807,7 +1902,7 @@ Don't repeat this if `bot_name` already exists in memory.
                     _body,
                     _hints,
                     _dominant,
-                    is_thai=(_ll == "th"),
+                    is_thai=_is_th,
                 )
                 if _phys_dir:
                     _add(2, _phys_dir)
@@ -1818,11 +1913,11 @@ Don't repeat this if `bot_name` already exists in memory.
                     if _diary:
                         _d_dir = self.memory.reflex.build_diary_directive(
                             _diary,
-                            is_thai=(_ll == "th"),
+                            is_thai=_is_th,
                         )
                         if _d_dir:
-                            _add(2, _d_dir)
-                            self._pending_diary_ts = _diary.get("ts")
+                            _candidate_diary_idx = _add(2, _d_dir)
+                            _candidate_diary_ts = _diary.get("ts")
 
             # Structured Life Status & Busy Mode Priority Override (6.1) + Side-Cast/Mini-Arcs (6.2)
             try:
@@ -1843,7 +1938,7 @@ Don't repeat this if `bot_name` already exists in memory.
                 _life_dir = _life_sim.build_life_status_directive(
                     _life_status,
                     busy_mode_active=_busy_active,
-                    is_thai=(_ll == "th"),
+                    is_thai=_is_th,
                 )
                 if _life_dir:
                     _add(1, _life_dir)
@@ -1860,36 +1955,36 @@ Don't repeat this if `bot_name` already exists in memory.
                 if not crisis_active and hasattr(self, "memory"):
                     if hasattr(self.memory, "attunement"):
                         _att_dir, _att_ids = self.memory.attunement.build_attunement_directive(
-                            is_thai=(_ll == "th"),
+                            is_thai=_is_th,
                         )
                         if _att_dir:
-                            _add(2, _att_dir)
-                            self._pending_attunement_ids = _att_ids
+                            _candidate_att_idx = _add(2, _att_dir)
+                            _candidate_att_ids = _att_ids
                     if hasattr(self.memory, "narrative_arcs"):
                         _nar_dir, _nar_celeb = self.memory.narrative_arcs.format_for_volatile(
-                            is_thai=(_ll == "th"),
+                            is_thai=_is_th,
                             max_tokens=80,
                             now=bot_now,
                         )
                         if _nar_dir:
-                            _add(2, _nar_dir)
-                            self._pending_celebrated_arc_ids = _nar_celeb
+                            _candidate_arc_idx = _add(2, _nar_dir)
+                            _candidate_arc_ids = _nar_celeb
 
                 # Phase 8.2 Couple Culture & 8.3 Co-Experience
                 if not crisis_active and hasattr(self, "memory") and hasattr(self.memory, "couple_culture"):
                     _cc_dir, _cc_joke_ids = self.memory.couple_culture.format_for_volatile(
                         stage=self.memory.relationship.get_stage(),
-                        is_thai=(_ll == "th"),
+                        is_thai=_is_th,
                         now=bot_now,
                     )
                     if _cc_dir:
-                        _add(2, _cc_dir)
-                        self._pending_joke_ids = _cc_joke_ids
+                        _candidate_joke_idx = _add(2, _cc_dir)
+                        _candidate_joke_ids = _cc_joke_ids
                 if not crisis_active:
                     from .co_experience import CoExperienceStore
                     _co_dir = CoExperienceStore().format_for_volatile(
                         self.session_id or "default",
-                        is_thai=(_ll == "th"),
+                        is_thai=_is_th,
                         now=bot_now,
                     )
                     if _co_dir:
@@ -1996,7 +2091,7 @@ Don't repeat this if `bot_name` already exists in memory.
         _add(0, "\nTake the current time and your daily schedule into account when replying.")
 
         # Thai anti-AI-slop & natural turn rhythm (3.6)
-        if _ll == "th" and (self.soul_instruction or self.persona_instruction):
+        if _is_th and (self.soul_instruction or self.persona_instruction):
             try:
                 from .thai_style import (
                     build_thai_rhythm_directive,
@@ -2016,7 +2111,16 @@ Don't repeat this if `bot_name` already exists in memory.
         ))
 
         max_chars = config.get_int("agent", "volatileMaxChars", default=6000)
-        return self._apply_volatile_budget(blocks, max_chars)
+        packed, kept_indices = self._select_volatile_blocks(blocks, max_chars)
+        if _candidate_diary_idx is not None and _candidate_diary_idx in kept_indices:
+            self._pending_diary_ts = _candidate_diary_ts
+        if _candidate_att_idx is not None and _candidate_att_idx in kept_indices:
+            self._pending_attunement_ids = _candidate_att_ids
+        if _candidate_arc_idx is not None and _candidate_arc_idx in kept_indices:
+            self._pending_celebrated_arc_ids = _candidate_arc_ids
+        if _candidate_joke_idx is not None and _candidate_joke_idx in kept_indices:
+            self._pending_joke_ids = _candidate_joke_ids
+        return packed
 
     # ── Compaction ────────────────────────────────────────────────────────────
 
@@ -2079,7 +2183,8 @@ Don't repeat this if `bot_name` already exists in memory.
         soft_threshold = int(self.compaction_threshold * 0.8)
 
         if not self._memory_flushed_this_cycle and tokens >= soft_threshold:
-            self._bg_executor.submit(self._proactive_memory_flush)
+            ctx = contextvars.copy_context()
+            self._bg_executor.submit(ctx.run, self._proactive_memory_flush)
             self._memory_flushed_this_cycle = True
 
         effective_threshold = (
@@ -2157,10 +2262,15 @@ Don't repeat this if `bot_name` already exists in memory.
         if not user_input or not isinstance(user_input, str):
             return
 
-        self._bg_executor.submit(self._do_affect_analysis, user_input, response)
+        ctx = contextvars.copy_context()
+        self._bg_executor.submit(ctx.run, self._do_affect_analysis, user_input, response)
 
     def _do_affect_analysis(self, user_input: str, response: str) -> None:
-        """Actually perform unified post-turn sidecar analysis (runs in background)."""
+        """Actually perform unified post-turn sidecar analysis (runs serialized in background)."""
+        with self._affect_lock:
+            self._do_affect_analysis_locked(user_input, response)
+
+    def _do_affect_analysis_locked(self, user_input: str, response: str) -> None:
         from .turn_sidecar import TurnSidecar
 
         try:
@@ -2253,6 +2363,7 @@ Don't repeat this if `bot_name` already exists in memory.
                         )
 
             # Threshold-triggered Reflex evaluation (5.3, zero extra LLM calls)
+            _is_th_lang = self._is_thai_lang(self._configured_lang())
             if hasattr(self.memory, "reflex") and hasattr(self.memory, "emotion_state"):
                 try:
                     c_status = (
@@ -2266,13 +2377,12 @@ Don't repeat this if `bot_name` already exists in memory.
                         stage=self.memory.relationship.get_stage(),
                         conflict_status=c_status,
                         provider=None,
-                        is_thai=((config.get_str("agent", "language", default="en") or "en") == "th"),
+                        is_thai=_is_th_lang,
                     )
                 except Exception:
                     pass
 
             # Milestone Gate (4.3): confirm dating + record anniversary when accepted
-            _is_th_lang = (config.get_str("agent", "language", default="en") or "en") == "th"
             _newly_seeded_milestones: list[str] = []
             if parsed.confession_signal and self.memory.relationship.can_accept_confession():
                 if self.memory.relationship.confirm_dating():
@@ -2604,7 +2714,7 @@ Don't repeat this if `bot_name` already exists in memory.
             self._crisis_soft = True
             return None
         # risk == "crisis" → hard, deterministic intervention
-        _lang = config.get_str("agent", "language", default="en") or "en"
+        _lang = self._configured_lang()
         _country = (
             config.get_str("user", "userCountry", default="")
             or config.get_str("companion", "companionCountry", default="")
@@ -2622,11 +2732,7 @@ Don't repeat this if `bot_name` already exists in memory.
         """Apply Thai anti-slop cleanup, record say-vs-do telemetry, and finalize turn."""
         msg_dump = message_obj.model_dump()
         response_text = msg_dump.get("content") or ""
-        if (
-            response_text
-            and (config.get_str("agent", "language", default="en") or "en") == "th"
-            and (self.soul_instruction or self.persona_instruction)
-        ):
+        if response_text and self._is_thai_companion():
             try:
                 from .thai_style import clean_thai_ai_slop
                 cleaned = clean_thai_ai_slop(response_text)
@@ -2835,6 +2941,7 @@ Don't repeat this if `bot_name` already exists in memory.
                         final_msg = final.choices[0].message
                         return self._finalize_reply(user_input, final_msg, turn_tools_called)
                     except Exception as exc:
+                        self._clear_pending_volatile_acks()
                         return f"Error (after hitting tool limit): {exc}"
 
                 self.messages.append(message.model_dump())
@@ -2902,6 +3009,7 @@ Don't repeat this if `bot_name` already exists in memory.
                         })
                 continue
             except Exception as exc:
+                self._clear_pending_volatile_acks()
                 logger.exception("Critical error in Agent.chat()")
                 return f"Error: {exc}"
 
@@ -2975,20 +3083,31 @@ Don't repeat this if `bot_name` already exists in memory.
                     tools=current_tools,
                     tool_choice="auto",
                 )
+                sanitizer = (
+                    _ThaiStreamSanitizer(on_token)
+                    if (callable(on_token) and self._is_thai_companion())
+                    else None
+                )
                 response = None
                 while True:
                     try:
                         chunk = next(gen)
-                        if chunk.get("type") == "text_delta" and on_token:
-                            on_token(chunk["text"])
+                        if chunk.get("type") == "text_delta" and callable(on_token):
+                            if sanitizer is not None:
+                                sanitizer.feed(chunk["text"])
+                            else:
+                                on_token(chunk["text"])
                     except StopIteration as si:
                         response = si.value
                         break
 
                 if response is None:
+                    self._clear_pending_volatile_acks()
                     return ""
 
                 message = response.choices[0].message
+                if sanitizer is not None:
+                    sanitizer.flush()
 
                 if not message.tool_calls:
                     _log_detail({
@@ -3018,13 +3137,20 @@ Don't repeat this if `bot_name` already exists in memory.
                     self.messages.append(
                         {"role": "system", "content": limit_msg}
                     )
-                    final = self.provider.chat(
-                        messages=self._get_pruned_messages(),
-                        tools=current_tools,
-                        tool_choice="none",
-                    )
-                    final_msg = final.choices[0].message
-                    return self._finalize_reply(user_input, final_msg, turn_tools_called)
+                    try:
+                        final = self.provider.chat(
+                            messages=self._get_pruned_messages(),
+                            tools=current_tools,
+                            tool_choice="none",
+                        )
+                        final_msg = final.choices[0].message
+                        final_text = self._finalize_reply(user_input, final_msg, turn_tools_called)
+                        if callable(on_token) and final_text:
+                            on_token(final_text)
+                        return final_text
+                    except Exception as exc:
+                        self._clear_pending_volatile_acks()
+                        return f"Error (after hitting tool limit): {exc}"
 
                 self.messages.append(message.model_dump())
                 self.pending_injections = []
@@ -3083,5 +3209,6 @@ Don't repeat this if `bot_name` already exists in memory.
                         })
                 continue
             except Exception as exc:
+                self._clear_pending_volatile_acks()
                 logger.exception("Critical error in Agent.chat_stream()")
                 return f"Error: {exc}"

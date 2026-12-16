@@ -29,15 +29,17 @@ from __future__ import annotations
 import json
 import logging
 import os
-import tempfile
+import threading
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta
 from typing import Any
 
 from .. import config
+from ..core.jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
+_WISHLIST_LOCK = threading.RLock()
 
 
 URGENCY_WEIGHTS = {"low": 0.3, "medium": 0.6, "high": 1.0}
@@ -108,37 +110,27 @@ class WishlistManager:
     # ── Persistence ──────────────────────────────────────────────────────
 
     def _load(self) -> list[Wish]:
-        if not os.path.isfile(self.path):
-            return []
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            out: list[Wish] = []
-            for w in data:
-                if not isinstance(w, dict):
-                    continue
-                filtered = {k: v for k, v in w.items() if k in _WISH_FIELDS}
-                if "id" in filtered and "text" in filtered:
-                    out.append(Wish(**filtered))
-            return out
-        except (OSError, json.JSONDecodeError, TypeError) as exc:
-            logger.warning("[Wishlist] failed to load %s: %s", self.path, exc)
-            return []
+        with _WISHLIST_LOCK:
+            if not os.path.isfile(self.path):
+                return []
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                out: list[Wish] = []
+                for w in data:
+                    if not isinstance(w, dict):
+                        continue
+                    filtered = {k: v for k, v in w.items() if k in _WISH_FIELDS}
+                    if "id" in filtered and "text" in filtered:
+                        out.append(Wish(**filtered))
+                return out
+            except (OSError, json.JSONDecodeError, TypeError) as exc:
+                logger.warning("[Wishlist] failed to load %s: %s", self.path, exc)
+                return []
 
     def _save(self, wishes: list[Wish]) -> None:
-        parent = os.path.dirname(self.path) or "."
-        os.makedirs(parent, exist_ok=True)
-        fd, tmp_path = tempfile.mkstemp(prefix=".wishlist_", suffix=".tmp", dir=parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump([asdict(w) for w in wishes], f, indent=2, ensure_ascii=False)
-            os.replace(tmp_path, self.path)
-        finally:
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
+        with _WISHLIST_LOCK:
+            atomic_write_json(self.path, [asdict(w) for w in wishes], trailing_newline=False)
 
     # ── CRUD ─────────────────────────────────────────────────────────────
 
@@ -151,72 +143,76 @@ class WishlistManager:
         check_in_after: str | None = None,
         kind: str = "wish",
     ) -> Wish:
-        wishes = self._load()
-        norm_text = text.strip()
-        norm_check_in: str | None = None
-        if check_in_after:
-            try:
-                dt = datetime.fromisoformat(str(check_in_after).strip())
-                if dt.tzinfo is not None:
-                    dt = dt.replace(tzinfo=None)
-                norm_check_in = dt.isoformat(timespec="seconds")
-            except (TypeError, ValueError):
-                norm_check_in = None
-        # Dedupe by normalized text in pending set
-        for w in wishes:
-            if w.status == "pending" and w.text.strip().lower() == norm_text.lower():
-                changed = False
-                if norm_check_in and not w.check_in_after:
-                    w.check_in_after = norm_check_in
-                    changed = True
-                if kind in ("craving", "micro_followup") and w.kind == "wish":
-                    w.kind = kind
-                    changed = True
-                if changed:
-                    self._save(wishes)
-                return w
-        wish = Wish.new(
-            norm_text,
-            urgency,
-            context,
-            check_in_after=norm_check_in,
-            kind=kind,
-        )
-        wishes.append(wish)
-        self._save(wishes)
-        logger.info("[Wishlist] added '%s' (id=%s urgency=%s)", text[:50], wish.id, urgency)
-        return wish
+        with _WISHLIST_LOCK:
+            wishes = self._load()
+            norm_text = text.strip()
+            norm_check_in: str | None = None
+            if check_in_after:
+                try:
+                    dt = datetime.fromisoformat(str(check_in_after).strip())
+                    if dt.tzinfo is not None:
+                        dt = dt.replace(tzinfo=None)
+                    norm_check_in = dt.isoformat(timespec="seconds")
+                except (TypeError, ValueError):
+                    norm_check_in = None
+            # Dedupe by normalized text in pending set
+            for w in wishes:
+                if w.status == "pending" and w.text.strip().lower() == norm_text.lower():
+                    changed = False
+                    if norm_check_in and not w.check_in_after:
+                        w.check_in_after = norm_check_in
+                        changed = True
+                    if kind in ("craving", "micro_followup") and w.kind == "wish":
+                        w.kind = kind
+                        changed = True
+                    if changed:
+                        self._save(wishes)
+                    return w
+            wish = Wish.new(
+                norm_text,
+                urgency,
+                context,
+                check_in_after=norm_check_in,
+                kind=kind,
+            )
+            wishes.append(wish)
+            self._save(wishes)
+            logger.info("[Wishlist] added '%s' (id=%s urgency=%s)", text[:50], wish.id, urgency)
+            return wish
 
     def mark_fulfilled(self, wish_id: str) -> bool:
-        wishes = self._load()
-        for w in wishes:
-            if w.id == wish_id and w.status == "pending":
-                w.status = "fulfilled"
-                w.fulfilled_at = datetime.now().isoformat(timespec="seconds")
-                self._save(wishes)
-                return True
-        return False
+        with _WISHLIST_LOCK:
+            wishes = self._load()
+            for w in wishes:
+                if w.id == wish_id and w.status == "pending":
+                    w.status = "fulfilled"
+                    w.fulfilled_at = datetime.now().isoformat(timespec="seconds")
+                    self._save(wishes)
+                    return True
+            return False
 
     def dismiss(self, wish_id: str) -> bool:
-        wishes = self._load()
-        for w in wishes:
-            if w.id == wish_id and w.status == "pending":
-                w.status = "dismissed"
-                self._save(wishes)
-                return True
-        return False
+        with _WISHLIST_LOCK:
+            wishes = self._load()
+            for w in wishes:
+                if w.id == wish_id and w.status == "pending":
+                    w.status = "dismissed"
+                    self._save(wishes)
+                    return True
+            return False
 
     def list_pending(self) -> list[Wish]:
         return [w for w in self._load() if w.status == "pending"]
 
     def mark_surfaced(self, wish_id: str) -> None:
-        wishes = self._load()
-        for w in wishes:
-            if w.id == wish_id:
-                w.last_surfaced_at = datetime.now().isoformat(timespec="seconds")
-                w.surface_count += 1
-                self._save(wishes)
-                return
+        with _WISHLIST_LOCK:
+            wishes = self._load()
+            for w in wishes:
+                if w.id == wish_id:
+                    w.last_surfaced_at = datetime.now().isoformat(timespec="seconds")
+                    w.surface_count += 1
+                    self._save(wishes)
+                    return
 
     # ── Scoring ──────────────────────────────────────────────────────────
 

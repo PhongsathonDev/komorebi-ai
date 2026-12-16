@@ -44,11 +44,11 @@ import json
 import logging
 import os
 import re
-import tempfile
 import threading
 
 from ..attunement import AttunementStore
 from ..emotion_state import EmotionalState
+from ..jsonl_utils import atomic_write_json
 from ..reflex import ReflexStore
 from ..retrieval.retriever import HybridRetriever
 from .conflict import ConflictStore
@@ -344,23 +344,7 @@ class MemoryManager:
         return {}
 
     def _save_companion_facts_unlocked(self) -> None:
-        parent = os.path.dirname(self._companion_facts_path) or "."
-        os.makedirs(parent, exist_ok=True)
-        tmp_path: str | None = None
-        try:
-            fd, tmp_path = tempfile.mkstemp(prefix=".cf_", suffix=".tmp", dir=parent)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(self._companion_facts, f, ensure_ascii=False, indent=2)
-                f.flush()
-            os.replace(tmp_path, self._companion_facts_path)
-            tmp_path = None
-        except OSError as exc:
-            logger.warning("[MemoryManager] Failed to save companion_facts.json: %s", exc)
-            if tmp_path and os.path.isfile(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
+        atomic_write_json(self._companion_facts_path, self._companion_facts, trailing_newline=False)
 
     def remember_companion_fact(self, key: str, value: str) -> str:
         """Persist a self-fact about the companion (overwrites on same key)."""

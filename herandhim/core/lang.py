@@ -25,8 +25,11 @@ from .. import config
 
 
 def chat_lang() -> str:
-    """Lower-cased configured chat language code (e.g. ``en``, ``zh-cn``)."""
-    return (config.get_str("agent", "language", default="en") or "en").lower()
+    """Lower-cased configured chat language code (e.g. ``en``, ``zh-cn``, ``th``)."""
+    lang_code = config.get_str("agent", "language", default="")
+    if not lang_code:
+        lang_code = config.get_str("companion", "userLanguage", default="en")
+    return (lang_code or "en").lower()
 
 
 def is_chinese() -> bool:

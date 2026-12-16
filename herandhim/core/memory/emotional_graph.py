@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import tempfile
 import threading
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -23,6 +22,7 @@ from typing import Any
 
 from ..jsonl_utils import (
     append_jsonl,
+    atomic_write_json,
     count_jsonl_lines,
     read_jsonl,
     rewrite_jsonl_atomic,
@@ -125,7 +125,7 @@ class EmotionalGraph:
         self._path = os.path.join(self._affect_dir, "emotional_graph.jsonl")
         self._write_counter = 0  # tracks writes since last prune check
         self._event_count = self._count_lines()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     # ── Persistence ───────────────────────────────────────────────────────────
 
@@ -134,7 +134,8 @@ class EmotionalGraph:
 
         Corrupt lines are skipped with a warning via ``jsonl_utils.read_jsonl``.
         """
-        return read_jsonl(self._path, skip_corrupt=True)
+        with self._lock:
+            return read_jsonl(self._path, skip_corrupt=True)
 
     def _atomic_append(self, event: dict) -> None:
         """Atomically append one event to the JSONL file."""
@@ -375,7 +376,7 @@ class RelationshipStore:
         self._active_days: list[str] = []
         self._daily_gain_date: str = ""
         self._daily_gain_used: float = 0.0
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._load()
 
     @staticmethod
@@ -435,7 +436,6 @@ class RelationshipStore:
 
     def _save(self) -> None:
         """Atomic write via temporary file."""
-        os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
         payload: dict[str, Any] = {
             **self._data,
             "start_mode": self._start_mode,
@@ -445,13 +445,7 @@ class RelationshipStore:
             "daily_gain_date": self._daily_gain_date,
             "daily_gain_used": round(self._daily_gain_used, 3),
         }
-        try:
-            fd, tmp = tempfile.mkstemp(suffix=".json", dir=os.path.dirname(self._path))
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self._path)
-        except OSError as exc:
-            logger.warning("Failed to save relationship data: %s", exc)
+        atomic_write_json(self._path, payload, trailing_newline=False)
 
     def _reset(self, start_mode: str | None = None) -> None:
         mode = self._resolve_start_mode(start_mode)
@@ -478,28 +472,31 @@ class RelationshipStore:
 
     def get_closeness(self) -> float:
         """Return overall closeness score (0-100)."""
-        if not self._data:
-            return 12.0
-        return sum(self._data.get(d, 12.0) for d in self.DIMENSIONS) / len(self.DIMENSIONS)
+        with self._lock:
+            if not self._data:
+                return 12.0
+            return sum(self._data.get(d, 12.0) for d in self.DIMENSIONS) / len(self.DIMENSIONS)
 
     def get_stage(self) -> str:
         """Return one of: 'just_met', 'getting_close', 'dating', 'deeply_bonded'."""
-        score = self.get_closeness()
-        if score < 25.0:
-            return "just_met"
-        if score < 50.0 or not self._dating_confirmed:
-            return "getting_close"
-        if score < 75.0:
-            return "dating"
-        return "deeply_bonded"
+        with self._lock:
+            score = self.get_closeness()
+            if score < 25.0:
+                return "just_met"
+            if score < 50.0 or not self._dating_confirmed:
+                return "getting_close"
+            if score < 75.0:
+                return "dating"
+            return "deeply_bonded"
 
     def can_accept_confession(self, pacing: str | None = None) -> bool:
         """True if the Milestone Gate allows moving from getting_close -> dating."""
-        if self._dating_confirmed:
-            return True
-        rule = PACING_RULES[self._resolve_pacing(pacing)]
-        min_days = int(rule["min_active_days"])
-        return self.get_closeness() >= 38.0 and len(self._active_days) >= min_days
+        with self._lock:
+            if self._dating_confirmed:
+                return True
+            rule = PACING_RULES[self._resolve_pacing(pacing)]
+            min_days = int(rule["min_active_days"])
+            return self.get_closeness() >= 38.0 and len(self._active_days) >= min_days
 
     def confirm_dating(self, anniversary_date: str | None = None) -> bool:
         """Unlock the Milestone Gate into 'dating' and record anniversary."""
@@ -516,22 +513,23 @@ class RelationshipStore:
 
     def get_progression_state(self) -> dict[str, Any]:
         """Return full progression metadata for prompts, UI, and diagnostics."""
-        pacing = self._resolve_pacing()
-        rule = PACING_RULES[pacing]
-        return {
-            "stage": self.get_stage(),
-            "closeness": round(self.get_closeness(), 2),
-            "start_mode": self._start_mode,
-            "pacing": pacing,
-            "dating_confirmed": self._dating_confirmed,
-            "anniversary_date": self._anniversary_date,
-            "active_days": list(self._active_days),
-            "active_day_count": len(self._active_days),
-            "min_active_days": int(rule["min_active_days"]),
-            "daily_gain_used": round(self._daily_gain_used, 2),
-            "daily_gain_cap": float(rule["daily_cap"]),
-            "can_accept_confession": self.can_accept_confession(pacing),
-        }
+        with self._lock:
+            pacing = self._resolve_pacing()
+            rule = PACING_RULES[pacing]
+            return {
+                "stage": self.get_stage(),
+                "closeness": round(self.get_closeness(), 2),
+                "start_mode": self._start_mode,
+                "pacing": pacing,
+                "dating_confirmed": self._dating_confirmed,
+                "anniversary_date": self._anniversary_date,
+                "active_days": list(self._active_days),
+                "active_day_count": len(self._active_days),
+                "min_active_days": int(rule["min_active_days"]),
+                "daily_gain_used": round(self._daily_gain_used, 2),
+                "daily_gain_cap": float(rule["daily_cap"]),
+                "can_accept_confession": self.can_accept_confession(pacing),
+            }
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -667,15 +665,17 @@ class RelationshipStore:
                 "intimacy": "Intimacy",
                 "understanding": "Understanding",
             }
-        for dim in self.DIMENSIONS:
-            val = int(self._data.get(dim, 12))
-            emoji = "🟢" if val >= 70 else ("🟡" if val >= 40 else "🔴")
-            parts.append(f"{emoji} {labels.get(dim, dim)}: {val}/100")
+        with self._lock:
+            for dim in self.DIMENSIONS:
+                val = int(self._data.get(dim, 12))
+                emoji = "🟢" if val >= 70 else ("🟡" if val >= 40 else "🔴")
+                parts.append(f"{emoji} {labels.get(dim, dim)}: {val}/100")
         return " | ".join(parts)
 
     def get_all(self) -> dict[str, float]:
         """Return raw dimension dict."""
-        return dict(self._data)
+        with self._lock:
+            return dict(self._data)
 
     def update(self, data: dict[str, float]) -> None:
         """Bulk-update relationship dimensions."""

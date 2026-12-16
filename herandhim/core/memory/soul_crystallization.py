@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import tempfile
 import threading
 import time
 import uuid
@@ -29,6 +28,7 @@ from datetime import datetime
 from typing import Any
 
 from .. import timectx
+from ..jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -193,14 +193,7 @@ class SoulCrystallizationStore:
             "candidates": [c.to_dict() for c in self._candidates[-MAX_CANDIDATES:]],
             "crystals": [c.to_dict() for c in self._crystals],
         }
-        try:
-            fd, tmp = tempfile.mkstemp(prefix=".soul_crystals.", suffix=".json", dir=os.path.dirname(self._path))
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, ensure_ascii=False, indent=2)
-                fh.write("\n")
-            os.replace(tmp, self._path)
-        except OSError as exc:
-            logger.warning("[soul_crystallization] failed to save: %s", exc)
+        atomic_write_json(self._path, payload)
 
     # ── Candidate Queue & Review Cadence ─────────────────────────────────────
 

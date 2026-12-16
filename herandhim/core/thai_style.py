@@ -106,7 +106,7 @@ def build_thai_rhythm_directive(consecutive_questions: int = 0) -> str:
     return "\n".join(lines)
 
 
-def clean_thai_ai_slop(text: str) -> str:
+def clean_thai_ai_slop(text: str, *, allow_empty: bool = False) -> str:
     """Light post-process cleanup for Thai companion replies."""
     raw = text or ""
     if not raw.strip():
@@ -122,7 +122,7 @@ def clean_thai_ai_slop(text: str) -> str:
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
-    return cleaned if cleaned else raw
+    return cleaned if (cleaned or allow_empty) else raw
 
 
 __all__ = [

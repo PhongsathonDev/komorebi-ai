@@ -25,8 +25,12 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
+import threading
 from datetime import datetime
 from typing import Any, Dict
+
+from ..jsonl_utils import atomic_replace
 
 _KEY_HEADER = re.compile(r"^## (.+)$", re.MULTILINE)
 _UPDATED_LINE = re.compile(r"^> Updated: (.+)$", re.MULTILINE)
@@ -44,6 +48,7 @@ class MemoryStorage:
         self._memory_file = os.path.join(memory_dir, "MEMORY.md")
         self._index_file = os.path.join(memory_dir, "INDEX.md")
         self.data: Dict[str, dict] = {}   # key → {"value": ..., "updated": ...}
+        self._lock = threading.RLock()
         self._load()
 
     # ── Persistence ───────────────────────────────────────────────────────────
@@ -114,24 +119,36 @@ class MemoryStorage:
         return entries
 
     def _save_memory_md(self) -> None:
-        """Write self.data back to MEMORY.md."""
-        os.makedirs(os.path.dirname(self._memory_file) or ".", exist_ok=True)
-        lines = ["# Long-Term Memory\n"]
+        """Write self.data back to MEMORY.md atomically."""
+        with self._lock:
+            parent = os.path.dirname(self._memory_file) or "."
+            os.makedirs(parent, exist_ok=True)
+            lines = ["# Long-Term Memory\n"]
 
-        for key, entry in self.data.items():
-            updated = entry.get("updated", "")
-            value = entry.get("value", "")
-            lines.append(f"## {key}")
-            lines.append(f"> Updated: {updated}")
-            lines.append("")
-            lines.append(value)
-            lines.append("")
+            for key, entry in self.data.items():
+                updated = entry.get("updated", "")
+                value = entry.get("value", "")
+                lines.append(f"## {key}")
+                lines.append(f"> Updated: {updated}")
+                lines.append("")
+                lines.append(value)
+                lines.append("")
 
-        try:
-            with open(self._memory_file, "w", encoding="utf-8") as f:
-                f.write("\n".join(lines))
-        except OSError as e:
-            print(f"Error saving MEMORY.md: {e}")
+            tmp_path: str | None = None
+            try:
+                fd, tmp_path = tempfile.mkstemp(prefix=".mem_", suffix=".tmp", dir=parent)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines))
+                    f.flush()
+                atomic_replace(tmp_path, self._memory_file)
+                tmp_path = None
+            except OSError as e:
+                print(f"Error saving MEMORY.md: {e}")
+                if tmp_path and os.path.isfile(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
 
     def _append_daily_log(self, key: str, value: str) -> None:
         """Append an entry to today's daily log file.
@@ -159,48 +176,54 @@ class MemoryStorage:
     # ── Public API ────────────────────────────────────────────────────────────
 
     def get(self, key: str) -> Any:
-        entry = self.data.get(key)
-        return entry["value"] if entry else None
+        with self._lock:
+            entry = self.data.get(key)
+            return entry["value"] if entry else None
 
     def set(self, key: str, value: Any) -> None:
         from ...core import timectx
         now = timectx.now_in_bot_tz().strftime("%Y-%m-%d %H:%M:%S")
-        self.data[key] = {"value": str(value), "updated": now}
-        self._save_memory_md()
-        self._append_daily_log(key, str(value))
+        with self._lock:
+            self.data[key] = {"value": str(value), "updated": now}
+            self._save_memory_md()
+            self._append_daily_log(key, str(value))
 
     def delete(self, key: str) -> None:
-        if key in self.data:
-            del self.data[key]
-            self._save_memory_md()
+        with self._lock:
+            if key in self.data:
+                del self.data[key]
+                self._save_memory_md()
 
     def list_all(self) -> Dict[str, Any]:
         """Return {key: value} for all entries (latest version)."""
-        return {k: v["value"] for k, v in self.data.items()}
+        with self._lock:
+            return {k: v["value"] for k, v in self.data.items()}
 
     # ── INDEX.md — curated system info (cached) ────────────────────────────
 
     def read_index(self) -> str:
         """Read INDEX.md content (cached). Returns empty string if not found."""
-        if self._index_cache is not None:
+        with self._lock:
+            if self._index_cache is not None:
+                return self._index_cache
+            if not os.path.isfile(self._index_file):
+                self._index_cache = ""
+                return ""
+            try:
+                with open(self._index_file, "r", encoding="utf-8") as f:
+                    self._index_cache = f.read().strip()
+            except OSError:
+                self._index_cache = ""
             return self._index_cache
-        if not os.path.isfile(self._index_file):
-            self._index_cache = ""
-            return ""
-        try:
-            with open(self._index_file, "r", encoding="utf-8") as f:
-                self._index_cache = f.read().strip()
-        except OSError:
-            self._index_cache = ""
-        return self._index_cache
 
     def write_index(self, content: str) -> str:
         """Write INDEX.md content and invalidate cache. Returns file path."""
-        os.makedirs(os.path.dirname(self._index_file) or ".", exist_ok=True)
-        with open(self._index_file, "w", encoding="utf-8") as f:
-            f.write(content.strip() + "\n")
-        self._index_cache = content.strip()
-        return self._index_file
+        with self._lock:
+            os.makedirs(os.path.dirname(self._index_file) or ".", exist_ok=True)
+            with open(self._index_file, "w", encoding="utf-8") as f:
+                f.write(content.strip() + "\n")
+            self._index_cache = content.strip()
+            return self._index_file
 
     # ── Daily logs (cached with 60s TTL) ──────────────────────────────────
 

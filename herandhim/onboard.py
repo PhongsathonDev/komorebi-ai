@@ -3373,6 +3373,39 @@ def _save_config(cfg: dict, config_path: str | None) -> Path:
     cfg.setdefault("web", {"host": config.DEFAULT_WEB_HOST, "port": config.DEFAULT_WEB_PORT})
     cfg.setdefault("skills", {})
     cfg.setdefault("agent", {"autoCompactThreshold": 0, "verbose": True})
+    companion_cfg = cfg.get("companion")
+    if isinstance(companion_cfg, dict):
+        lang_val = str(companion_cfg.get("userLanguage") or "").strip()
+        if lang_val:
+            cfg["agent"]["language"] = lang_val
+        culture_src = (
+            companion_cfg.get("companionCountry")
+            or companion_cfg.get("userCountry")
+            or ""
+        )
+        if culture_src:
+            cfg["agent"].setdefault("culture", country_to_culture(str(culture_src)))
+        if companion_cfg.get("companionCountry"):
+            cfg.setdefault("persona", {}).setdefault(
+                "timezone",
+                companion_to_timezone(
+                    str(companion_cfg.get("companionCountry", "")),
+                    str(companion_cfg.get("companionRegion") or ""),
+                ),
+            )
+        if companion_cfg.get("userTimezone") or companion_cfg.get("userCountry"):
+            cfg.setdefault("user", {}).setdefault(
+                "timezone",
+                str(
+                    companion_cfg.get("userTimezone")
+                    or companion_to_timezone(str(companion_cfg.get("userCountry", "")), "")
+                ),
+            )
+        cfg.setdefault("relationship", {})
+        if companion_cfg.get("relationshipStartMode"):
+            cfg["relationship"].setdefault("startMode", companion_cfg["relationshipStartMode"])
+        if companion_cfg.get("relationshipPacing"):
+            cfg["relationship"].setdefault("pacing", companion_cfg["relationshipPacing"])
     cfg.setdefault("isolation", {"perGroup": False})
     cfg.setdefault("concurrency", {"maxAgents": 4})
 

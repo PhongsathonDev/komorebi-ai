@@ -19,11 +19,12 @@ from __future__ import annotations
 import json
 import logging
 import os
-import tempfile
 import threading
 import time
 from datetime import datetime
 from typing import Any
+
+from ..jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -105,18 +106,11 @@ class ConflictStore:
             self._lessons = []
 
     def _save(self) -> None:
-        os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
         payload = {
             "active": dict(self._active),
             "lessons": list(self._lessons[-MAX_LESSONS:]),
         }
-        try:
-            fd, tmp = tempfile.mkstemp(suffix=".json", dir=os.path.dirname(self._path))
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self._path)
-        except OSError as exc:
-            logger.warning("[conflict] failed to save state: %s", exc)
+        atomic_write_json(self._path, payload, trailing_newline=False)
 
     def _cooldown_check_locked(self, sensitivity: str, now: float) -> bool:
         """Auto-cool expired conflict back to 'none'. Returns True if still active."""

@@ -16,12 +16,13 @@ import asyncio
 import json
 import logging
 import os
-import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
+
+from .jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -145,18 +146,11 @@ class ReflexStore:
             self._last_fired = {}
 
     def _save(self) -> None:
-        os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
         payload = {
             "entries": list(self._entries[-MAX_DIARY_ENTRIES:]),
             "last_fired": {k: round(v, 3) for k, v in self._last_fired.items()},
         }
-        try:
-            fd, tmp = tempfile.mkstemp(suffix=".json", dir=os.path.dirname(self._path))
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self._path)
-        except OSError as exc:
-            logger.warning("[reflex] failed to save diary store: %s", exc)
+        atomic_write_json(self._path, payload, trailing_newline=False)
 
     def evaluate_reflexes(
         self,

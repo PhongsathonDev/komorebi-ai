@@ -12,11 +12,12 @@ import json
 import logging
 import math
 import os
-import tempfile
 import threading
 import time
 from datetime import datetime
 from typing import Any
+
+from .jsonl_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -85,19 +86,12 @@ class EmotionalState:
             self._residue = []
 
     def _save(self) -> None:
-        os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
         payload = {
             "values": {k: round(v, 4) for k, v in self._values.items()},
             "updated_at": round(self._updated_at, 3),
             "residue": list(self._residue[-MAX_RESIDUE_ITEMS:]),
         }
-        try:
-            fd, tmp = tempfile.mkstemp(suffix=".json", dir=os.path.dirname(self._path))
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self._path)
-        except OSError as exc:
-            logger.warning("[emotion_state] failed to save state: %s", exc)
+        atomic_write_json(self._path, payload, trailing_newline=False)
 
     def _decay_locked(self, now: float | None = None) -> float:
         ts = time.time() if now is None else float(now)

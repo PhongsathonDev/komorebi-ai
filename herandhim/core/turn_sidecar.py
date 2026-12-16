@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -120,6 +121,52 @@ def _normalize_fact_key(raw_key: str) -> str:
     return slug[:64]
 
 
+def _parse_bool(raw: Any, default: bool = False) -> bool:
+    """Parse boolean defensively so string 'false'/'0'/'no' never coerce to True."""
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return default
+    if isinstance(raw, (int, float)):
+        if isinstance(raw, float) and not math.isfinite(raw):
+            return default
+        return raw != 0
+    if isinstance(raw, str):
+        val = raw.strip().lower()
+        if val in ("true", "1", "yes", "y", "on"):
+            return True
+        if val in ("false", "0", "no", "n", "off", "", "null", "none"):
+            return False
+        return default
+    return bool(raw)
+
+
+def _parse_float(raw: Any, default: float, *, lo: float, hi: float) -> float:
+    """Parse finite float clamped to [lo, hi], falling back to *default* on NaN/Inf/error."""
+    if isinstance(raw, bool) or raw is None:
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(val):
+        return default
+    return max(lo, min(hi, val))
+
+
+def _parse_int(raw: Any, default: int, *, lo: int, hi: int) -> int:
+    """Parse finite int (tolerating '2.0') clamped to [lo, hi]."""
+    if isinstance(raw, bool) or raw is None:
+        return default
+    try:
+        fval = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(fval):
+        return default
+    return max(lo, min(hi, int(fval)))
+
+
 @dataclass
 class TurnSidecarResult:
     """Structured output of the unified post-turn analysis sidecar."""
@@ -217,15 +264,11 @@ class TurnSidecar:
         if sentiment not in ("positive", "negative", "neutral"):
             sentiment = "neutral"
 
-        try:
-            intensity = float(data.get("intensity", 0.0))
-        except (TypeError, ValueError):
-            intensity = 0.0
-        intensity = max(0.0, min(1.0, intensity))
+        intensity = _parse_float(data.get("intensity", 0.0), 0.0, lo=0.0, hi=1.0)
 
         topic = str(data.get("topic", "general") or "general").strip()[:50] or "general"
         summary = str(data.get("summary", "") or "").strip()[:120]
-        follow_up = bool(data.get("follow_up", False))
+        follow_up = _parse_bool(data.get("follow_up"), False)
 
         raw_facts = data.get("companion_facts") or []
         facts: list[dict[str, str]] = []
@@ -246,22 +289,18 @@ class TurnSidecar:
         elif distress_target not in ("none", "external", "companion"):
             distress_target = "none"
 
-        conflict_signal = bool(data.get("conflict_signal", False))
+        conflict_signal = _parse_bool(data.get("conflict_signal"), False)
         conflict_reason = str(data.get("conflict_reason", "") or "").strip()[:120]
-        try:
-            conflict_severity = int(data.get("conflict_severity", 0) or 0)
-        except (TypeError, ValueError):
-            conflict_severity = 0
-        conflict_severity = max(0, min(3, conflict_severity))
+        conflict_severity = _parse_int(data.get("conflict_severity"), 0, lo=0, hi=3)
         if conflict_signal and conflict_severity == 0:
             conflict_severity = 1
-        repair_signal = bool(data.get("repair_signal", False))
+        repair_signal = _parse_bool(data.get("repair_signal"), False)
         raw_emo = str(data.get("companion_emotion", "") or "").strip().lower()
         companion_emotion = raw_emo if raw_emo in _VALID_COMPANION_EMOTIONS else ""
-        confession_signal = bool(data.get("confession_signal", False))
+        confession_signal = _parse_bool(data.get("confession_signal"), False)
         follow_up_hint = str(data.get("follow_up_hint", "") or "").strip()[:160]
         arc_update = str(data.get("arc_update", "") or "").strip()[:200]
-        user_advice_given = bool(data.get("user_advice_given", False))
+        user_advice_given = _parse_bool(data.get("user_advice_given"), False)
 
         # 7.1 CurrentRead
         raw_read = data.get("current_read")
@@ -289,7 +328,7 @@ class TurnSidecar:
                         "key": key,
                         "description": desc,
                         "evidence_quote": quote,
-                        "contradicts": bool(item.get("contradicts", False)),
+                        "contradicts": _parse_bool(item.get("contradicts"), False),
                     })
 
         # 7.2 Narrative arc update
@@ -316,11 +355,7 @@ class TurnSidecar:
         if isinstance(raw_crys, dict):
             moment = str(raw_crys.get("moment", "") or "").strip()[:220]
             why = str(raw_crys.get("why_it_matters", "") or "").strip()[:240]
-            try:
-                res = float(raw_crys.get("resonance", 0.0) or 0.0)
-            except (TypeError, ValueError):
-                res = 0.0
-            res = max(0.0, min(1.0, res))
+            res = _parse_float(raw_crys.get("resonance"), 0.0, lo=0.0, hi=1.0)
             if moment and why and res > 0.0:
                 crystallization_candidate = {
                     "moment": moment,
@@ -336,11 +371,7 @@ class TurnSidecar:
             mf_kind = str(raw_mf.get("kind", "event") or "event").strip().lower()
             if mf_kind not in _VALID_MICRO_FOLLOWUP_KINDS:
                 mf_kind = "event"
-            try:
-                mf_hours = float(raw_mf.get("check_in_hours", 12.0) or 12.0)
-            except (TypeError, ValueError):
-                mf_hours = 12.0
-            mf_hours = max(1.0, min(168.0, mf_hours))
+            mf_hours = _parse_float(raw_mf.get("check_in_hours"), 12.0, lo=1.0, hi=168.0)
             mf_note = str(raw_mf.get("note", "") or "").strip()[:200]
             if mf_label:
                 micro_followup = {
@@ -372,10 +403,7 @@ class TurnSidecar:
                 r_hint = str(raw_rit.get("prompt_hint", "") or "").strip()[:200]
                 if r_name and r_hint:
                     days_val = raw_rit.get("days_of_week")
-                    try:
-                        r_hour = max(0, min(23, int(raw_rit.get("hour", 21) or 21)))
-                    except (TypeError, ValueError):
-                        r_hour = 21
+                    r_hour = _parse_int(raw_rit.get("hour"), 21, lo=0, hi=23)
                     couple_culture["ritual"] = {
                         "name": r_name,
                         "days_of_week": days_val if days_val is not None else [0, 1, 2, 3, 4, 5, 6],

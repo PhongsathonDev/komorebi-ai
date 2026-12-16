@@ -16,14 +16,41 @@ import json
 import logging
 import os
 import re
-import tempfile
 import threading
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from ..jsonl_utils import atomic_write_json
+
 logger = logging.getLogger(__name__)
+
+
+def _safe_int(raw: Any, default: int, *, lo: int | None = None, hi: int | None = None) -> int:
+    if isinstance(raw, bool) or raw is None:
+        return default
+    try:
+        val = int(float(raw))
+    except (TypeError, ValueError):
+        return default
+    if lo is not None:
+        val = max(lo, val)
+    if hi is not None:
+        val = min(hi, val)
+    return val
+
+
+def _safe_float(raw: Any, default: float, *, lo: float | None = None) -> float:
+    if isinstance(raw, bool) or raw is None:
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if lo is not None:
+        val = max(lo, val)
+    return val
 
 _STAGE_ORDER = ("just_met", "getting_close", "dating", "deeply_bonded")
 _DEFAULT_JOKE_COOLDOWN_HOURS = 48.0
@@ -133,8 +160,8 @@ class InsideJoke:
             context=str(raw.get("context") or "").strip()[:200],
             created_at=str(raw.get("created_at") or ""),
             last_used_at=str(raw.get("last_used_at") or ""),
-            use_count=max(0, int(raw.get("use_count") or 0)),
-            cooldown_hours=max(1.0, float(raw.get("cooldown_hours") or _DEFAULT_JOKE_COOLDOWN_HOURS)),
+            use_count=_safe_int(raw.get("use_count"), 0, lo=0),
+            cooldown_hours=_safe_float(raw.get("cooldown_hours"), _DEFAULT_JOKE_COOLDOWN_HOURS, lo=1.0),
             active=bool(raw.get("active", True)),
         )
 
@@ -187,12 +214,12 @@ class CoupleRitual:
             name=name[:100],
             prompt_hint=hint[:240],
             days_of_week=parse_weekdays(raw.get("days_of_week")),
-            hour=max(0, min(23, int(raw.get("hour") or 21))),
-            window_minutes=max(15, int(raw.get("window_minutes") or 90)),
+            hour=_safe_int(raw.get("hour"), 21, lo=0, hi=23),
+            window_minutes=_safe_int(raw.get("window_minutes"), 90, lo=15),
             min_stage=min_stage,
             enabled=bool(raw.get("enabled", True)),
             last_triggered_date=str(raw.get("last_triggered_date") or ""),
-            streak=max(0, int(raw.get("streak") or 0)),
+            streak=_safe_int(raw.get("streak"), 0, lo=0),
         )
 
 
@@ -315,19 +342,7 @@ class CoupleCultureStore:
             return base
 
     def _save_unlocked(self, data: dict[str, Any]) -> None:
-        os.makedirs(self._dir, exist_ok=True)
-        fd, tmp_path = tempfile.mkstemp(prefix=".couple_culture_", suffix=".tmp", dir=self._dir)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, ensure_ascii=False, indent=2)
-                fh.write("\n")
-            os.replace(tmp_path, self._path)
-        finally:
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
+        atomic_write_json(self._path, data)
 
     # ── Inside Jokes ─────────────────────────────────────────────────────────
 
@@ -614,7 +629,7 @@ class CoupleCultureStore:
                 str(rit.get("name")),
                 str(rit.get("prompt_hint")),
                 days_of_week=rit.get("days_of_week"),
-                hour=int(rit.get("hour") or 21),
+                hour=_safe_int(rit.get("hour"), 21, lo=0, hi=23),
                 min_stage="getting_close" if _stage_rank(stage) >= 1 else "just_met",
             )
             summary["ritual"] = r_obj.id

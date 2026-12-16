@@ -73,7 +73,7 @@ class TemporalMemoryIndex:
         self._path = os.path.join(self._memory_dir, "timeline.jsonl")
         self._events: list[TimelineEvent] = []
         self._add_counter = 0  # tracks events since last prune check
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         # Load only the most recent events into memory
         self._load_recent(max_events=MAX_MEMORY_EVENTS)
 
@@ -173,11 +173,13 @@ class TemporalMemoryIndex:
         *time_range* is a tuple of (start_iso, end_iso), e.g. ("2026-01-01", "2026-02-01").
         Uses file-level search for correctness (memory only holds recent subset).
         """
-        return self._search_file(query, time_range)
+        with self._lock:
+            return self._search_file(query, time_range)
 
     def get_timeline(self, start: str, end: str) -> list[TimelineEvent]:
         """Return all events within a time range (ISO 8601 strings)."""
-        return self._timeline_from_file(start, end)
+        with self._lock:
+            return self._timeline_from_file(start, end)
 
     def get_topics(self) -> list[str]:
         """Return all unique topics, sorted by frequency (most common first).
@@ -187,19 +189,22 @@ class TemporalMemoryIndex:
         covers the last MAX_FILE_EVENTS entries.
         """
         counts: dict[str, int] = defaultdict(int)
-        for ev in self._events:
-            counts[ev.topic] += 1
+        with self._lock:
+            for ev in self._events:
+                counts[ev.topic] += 1
         return sorted(counts.keys(), key=lambda t: -counts[t])
 
     def get_sessions(self) -> list[str]:
         """Return all unique session IDs from recent events in memory."""
-        return list({ev.session_id for ev in self._events})
+        with self._lock:
+            return list({ev.session_id for ev in self._events})
 
     def get_summary(self, days: int = 7) -> str:
         """Return a human-readable summary of recent events."""
         cutoff = (datetime.now() - timedelta(days=days)).isoformat()
         # For recent queries, memory events are sufficient (they cover the tail)
-        recent = [e for e in self._events if e.timestamp >= cutoff]
+        with self._lock:
+            recent = [e for e in self._events if e.timestamp >= cutoff]
         if not recent:
             return "No recent timeline events."
 

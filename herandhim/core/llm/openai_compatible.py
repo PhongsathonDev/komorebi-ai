@@ -106,6 +106,20 @@ class OpenAICompatibleProvider(LLMProvider):
             scrubbed.append({**msg, "content": "\n".join(b for b in text_bits if b)})
         return scrubbed
 
+    def _prepare_messages(
+        self, messages: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Strip internal ``[[VOLATILE]]`` markers and scrub images when unsupported."""
+        prepared: list[dict[str, Any]] = []
+        for msg in self._scrub_images_if_unsupported(messages):
+            if msg.get("role") == "system":
+                content = msg.get("content")
+                if isinstance(content, str) and content.startswith("[[VOLATILE]]"):
+                    prepared.append({**msg, "content": content[len("[[VOLATILE]]"):]})
+                    continue
+            prepared.append(msg)
+        return prepared
+
     def chat(
         self,
         messages: list[dict[str, Any]],
@@ -115,7 +129,7 @@ class OpenAICompatibleProvider(LLMProvider):
     ) -> Any:
         req: dict[str, Any] = {
             "model": self.model_name,
-            "messages": self._scrub_images_if_unsupported(messages),
+            "messages": self._prepare_messages(messages),
             **kwargs,
         }
         if tools:
@@ -136,7 +150,7 @@ class OpenAICompatibleProvider(LLMProvider):
         """Stream OpenAI-compatible responses, yielding text deltas."""
         req: dict[str, Any] = {
             "model": self.model_name,
-            "messages": self._scrub_images_if_unsupported(messages),
+            "messages": self._prepare_messages(messages),
             "stream": True,
             **kwargs,
         }

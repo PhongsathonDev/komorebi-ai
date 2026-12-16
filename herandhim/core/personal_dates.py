@@ -26,12 +26,15 @@ from __future__ import annotations
 import json
 import logging
 import os
-import tempfile
+import threading
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime, timedelta
 
+from .jsonl_utils import atomic_write_json
+
 logger = logging.getLogger(__name__)
+_DATES_LOCK = threading.RLock()
 
 
 def _store_path() -> str:
@@ -76,26 +79,24 @@ class PersonalDates:
     # ── persistence ────────────────────────────────────────────────────
 
     def _load(self) -> list[PersonalDate]:
-        try:
-            with open(self._path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            out: list[PersonalDate] = []
-            for d in raw:
-                if not isinstance(d, dict):
-                    continue
-                filtered = {k: v for k, v in d.items() if k in _PERSONAL_DATE_FIELDS}
-                if "id" in filtered and "date" in filtered and "label" in filtered:
-                    out.append(PersonalDate(**filtered))
-            return out
-        except (OSError, json.JSONDecodeError, TypeError):
-            return []
+        with _DATES_LOCK:
+            try:
+                with open(self._path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                out: list[PersonalDate] = []
+                for d in raw:
+                    if not isinstance(d, dict):
+                        continue
+                    filtered = {k: v for k, v in d.items() if k in _PERSONAL_DATE_FIELDS}
+                    if "id" in filtered and "date" in filtered and "label" in filtered:
+                        out.append(PersonalDate(**filtered))
+                return out
+            except (OSError, json.JSONDecodeError, TypeError):
+                return []
 
     def _save(self, items: list[PersonalDate]) -> None:
-        os.makedirs(os.path.dirname(self._path), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(suffix=".json", dir=os.path.dirname(self._path))
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump([asdict(i) for i in items], f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self._path)
+        with _DATES_LOCK:
+            atomic_write_json(self._path, [asdict(i) for i in items], trailing_newline=False)
 
     # ── public API ─────────────────────────────────────────────────────
 
@@ -119,32 +120,33 @@ class PersonalDates:
             dt = _parse_iso_naive(check_in_after)
             if dt is not None:
                 norm_check_in = dt.isoformat(timespec="seconds")
-        items = self._load()
-        # Same label+date → update rather than duplicate.
-        for it in items:
-            if it.label == norm_label and it.date == d.isoformat():
-                it.recurring = recurring
-                if norm_check_in:
-                    it.check_in_after = norm_check_in
-                    it.checked_in_at = ""
-                if kind in _VALID_DATE_KINDS:
-                    it.kind = norm_kind
-                if note:
-                    it.note = note.strip()[:240]
-                self._save(items)
-                return it
-        item = PersonalDate(
-            id=uuid.uuid4().hex[:8],
-            date=d.isoformat(),
-            label=norm_label,
-            recurring=recurring,
-            check_in_after=norm_check_in,
-            kind=norm_kind,
-            note=(note or "").strip()[:240],
-        )
-        items.append(item)
-        self._save(items)
-        return item
+        with _DATES_LOCK:
+            items = self._load()
+            # Same label+date → update rather than duplicate.
+            for it in items:
+                if it.label == norm_label and it.date == d.isoformat():
+                    it.recurring = recurring
+                    if norm_check_in:
+                        it.check_in_after = norm_check_in
+                        it.checked_in_at = ""
+                    if kind in _VALID_DATE_KINDS:
+                        it.kind = norm_kind
+                    if note:
+                        it.note = note.strip()[:240]
+                    self._save(items)
+                    return it
+            item = PersonalDate(
+                id=uuid.uuid4().hex[:8],
+                date=d.isoformat(),
+                label=norm_label,
+                recurring=recurring,
+                check_in_after=norm_check_in,
+                kind=norm_kind,
+                note=(note or "").strip()[:240],
+            )
+            items.append(item)
+            self._save(items)
+            return item
 
     def add_ephemeral_followup(
         self,
@@ -171,29 +173,30 @@ class PersonalDates:
         norm_kind = kind if kind in _VALID_DATE_KINDS else "ephemeral"
         norm_note = (note or "").strip()[:240]
 
-        items = self._load()
-        key_lower = norm_label.lower()
-        for it in items:
-            if not it.checked_in_at and it.label.strip().lower() == key_lower:
-                it.check_in_after = check_in_iso
-                it.kind = norm_kind
-                if norm_note:
-                    it.note = norm_note
-                self._save(items)
-                return it
+        with _DATES_LOCK:
+            items = self._load()
+            key_lower = norm_label.lower()
+            for it in items:
+                if not it.checked_in_at and it.label.strip().lower() == key_lower:
+                    it.check_in_after = check_in_iso
+                    it.kind = norm_kind
+                    if norm_note:
+                        it.note = norm_note
+                    self._save(items)
+                    return it
 
-        item = PersonalDate(
-            id=uuid.uuid4().hex[:8],
-            date=date_val,
-            label=norm_label,
-            recurring=False,
-            check_in_after=check_in_iso,
-            kind=norm_kind,
-            note=norm_note,
-        )
-        items.append(item)
-        self._save(items)
-        return item
+            item = PersonalDate(
+                id=uuid.uuid4().hex[:8],
+                date=date_val,
+                label=norm_label,
+                recurring=False,
+                check_in_after=check_in_iso,
+                kind=norm_kind,
+                note=norm_note,
+            )
+            items.append(item)
+            self._save(items)
+            return item
 
     def due_followups(
         self,
@@ -223,21 +226,23 @@ class PersonalDates:
         cur = (now or datetime.now())
         if cur.tzinfo is not None:
             cur = cur.replace(tzinfo=None)
-        items = self._load()
-        for it in items:
-            if it.id == date_id:
-                it.checked_in_at = cur.isoformat(timespec="seconds")
-                self._save(items)
-                return True
-        return False
+        with _DATES_LOCK:
+            items = self._load()
+            for it in items:
+                if it.id == date_id:
+                    it.checked_in_at = cur.isoformat(timespec="seconds")
+                    self._save(items)
+                    return True
+            return False
 
     def remove(self, date_id: str) -> bool:
-        items = self._load()
-        kept = [i for i in items if i.id != date_id]
-        if len(kept) == len(items):
-            return False
-        self._save(kept)
-        return True
+        with _DATES_LOCK:
+            items = self._load()
+            kept = [i for i in items if i.id != date_id]
+            if len(kept) == len(items):
+                return False
+            self._save(kept)
+            return True
 
     def all(self) -> list[PersonalDate]:
         return self._load()
