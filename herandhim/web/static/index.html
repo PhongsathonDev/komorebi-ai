@@ -594,6 +594,67 @@
                 </div>
               </div>
               <p class="text-[.72rem] text-gray-500 -mt-2">No check-ins while you sleep. Overnight ranges like 23:00 → 07:00 work too.</p>
+
+              <label class="flex items-center justify-between gap-4 pt-3 border-t border-white/[.05] cursor-pointer">
+                <div>
+                  <div class="text-xs text-gray-200 font-medium">D-Reflection editorial filter</div>
+                  <div class="text-[.6875rem] text-gray-500">Pick the most natural proactive check-in candidate and drop repetitive ones.</div>
+                </div>
+                <span class="toggle-switch shrink-0">
+                  <input id="cfg-proactive-dReflection" type="checkbox" onchange="markSettingsDirty()">
+                  <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                </span>
+              </label>
+            </div>
+
+            <!-- Chat & Channel Pacing (3.5 / 6.1) -->
+            <div class="cfg-adv hidden section-card space-y-4">
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <h3 class="text-lg text-white">Chat &amp; LINE Pacing</h3>
+                  <p class="text-xs text-gray-400 mt-1">Control multi-bubble debounce windows, LINE sticker replies, and bubble burst pacing.</p>
+                </div>
+                <span class="adv-badge">Advanced</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Web text debounce (sec)</label>
+                  <input id="cfg-web-textDebounceSec" type="number" min="0" step="0.1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">LINE text debounce (sec)</label>
+                  <input id="cfg-line-textDebounceSec" type="number" min="0" step="0.1" class="input-field" oninput="markSettingsDirty()">
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">LINE burst mode</label>
+                  <select id="cfg-line-burstMode" class="input-field" onchange="markSettingsDirty()">
+                    <option value="economy">Economy (1–2 bubbles · saves quota)</option>
+                    <option value="realistic">Realistic (natural multi-bubble)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-white/[.05]">
+                <label class="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div class="text-xs text-gray-200 font-medium">Web burst pacing</div>
+                    <div class="text-[.6875rem] text-gray-500">Deliver multi-bubble companion replies with natural typing rhythm.</div>
+                  </div>
+                  <span class="toggle-switch shrink-0">
+                    <input id="cfg-web-burstPacing" type="checkbox" onchange="markSettingsDirty()">
+                    <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                  </span>
+                </label>
+                <label class="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div class="text-xs text-gray-200 font-medium">LINE stickers</div>
+                    <div class="text-[.6875rem] text-gray-500">Allow occasional playful stickers alongside LINE replies.</div>
+                  </div>
+                  <span class="toggle-switch shrink-0">
+                    <input id="cfg-line-sendStickers" type="checkbox" onchange="markSettingsDirty()">
+                    <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                  </span>
+                </label>
+              </div>
             </div>
 
             <!-- Relationship Progression (4.1) -->
@@ -820,6 +881,28 @@
                     <option value="elevenlabs">ElevenLabs Cloud (connect key in Arsenal)</option>
                     <option value="local">Local on this PC (Piper / Kokoro)</option>
                   </select>
+                </div>
+              </div>
+              <div class="pt-3 border-t border-white/[.05] space-y-3">
+                <label class="flex items-center justify-between gap-4 cursor-pointer">
+                  <div>
+                    <div class="text-xs text-gray-200 font-medium">Emotional Voice Surprises</div>
+                    <div class="text-[.6875rem] text-gray-500">Send a warm voice note on birthdays, anniversaries, or late-night comfort.</div>
+                  </div>
+                  <span class="toggle-switch shrink-0">
+                    <input id="cfg-tts-voiceSurprise" type="checkbox" onchange="markSettingsDirty()">
+                    <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                  </span>
+                </label>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 cfg-adv hidden">
+                  <div>
+                    <label class="block text-xs text-gray-400 mb-1.5">Voice surprise cooldown (hours)</label>
+                    <input id="cfg-tts-voiceSurpriseCooldownHours" type="number" min="1" step="1" class="input-field" oninput="markSettingsDirty()">
+                  </div>
+                  <div>
+                    <label class="block text-xs text-gray-400 mb-1.5">Voice surprise max chars</label>
+                    <input id="cfg-tts-voiceSurpriseMaxChars" type="number" min="40" step="10" class="input-field" oninput="markSettingsDirty()">
+                  </div>
                 </div>
               </div>
             </div>
@@ -1134,10 +1217,14 @@
                   <input id="cfg-agent-autoCompactThreshold" type="number" min="0" step="1000" class="input-field" oninput="markSettingsDirty()">
                 </div>
               </div>
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-white/[.05]">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-white/[.05]">
                 <label class="flex items-center justify-between gap-3 py-1">
                   <span class="text-xs text-gray-300">Per-group context isolation</span>
                   <span class="toggle-switch"><input id="cfg-isolation-perGroup" type="checkbox" onchange="markSettingsDirty()"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
+                </label>
+                <label class="flex items-center justify-between gap-3 py-1">
+                  <span class="text-xs text-gray-300">Idle-only compaction</span>
+                  <span class="toggle-switch"><input id="cfg-agent-idleOnlyCompaction" type="checkbox" onchange="markSettingsDirty()"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
                 </label>
                 <label class="flex items-center justify-between gap-3 py-1">
                   <span class="text-xs text-gray-300">Verbose agent logs</span>
@@ -1858,16 +1945,33 @@ async function refreshTodayPresence() {
   try {
     const r = await fetch('/api/sanctum/status', { credentials: 'include' });
     if (!r.ok) return;
-    setText('today-presence', (await r.json()).tagline || 'here with you');
+    const d = await r.json();
+    let line = d.tagline || 'here with you';
+    const ls = d.lifeStatus || {};
+    if (ls.has_plan && ls.activity && !line.includes(ls.activity)) {
+      line = `${line} · ${ls.activity}`;
+    }
+    setText('today-presence', line);
   } catch (_) {}
 }
 
 function _levelWord(n) { return n >= 7 ? 'Deep' : n >= 5 ? 'Close' : n >= 3 ? 'Warming' : 'New'; }
+function _stageWord(stage) {
+  const map = {
+    just_met: 'Just Met',
+    getting_close: 'Getting Close',
+    dating: 'Dating',
+    deeply_bonded: 'Deeply Bonded',
+  };
+  return map[stage] || '';
+}
 async function refreshTodayStats() {
   try {
     const r = await fetch('/api/sanctum/milestones', { credentials: 'include' });
     if (!r.ok) return;
-    const b = ((await r.json()) || {}).bonding || {};
+    const data = (await r.json()) || {};
+    const b = data.bonding || {};
+    const rel = data.relationship || {};
     const days = b.active_days || 0;
     setText('stat-streak', days);
     // 7-day narrative: loneliness relief builds over the first week
@@ -1878,8 +1982,15 @@ async function refreshTodayStats() {
       setText('stat-streak-sub', "Days you've talked");
     }
     const lvl = b.level || 1;
-    setText('stat-level', _levelWord(lvl));
-    setText('stat-level-sub', `Level ${lvl} · grown over time`);
+    const stage = b.stage || rel.stage || '';
+    const closeness = b.closeness ?? rel.closeness;
+    const stageText = _stageWord(stage);
+    setText('stat-level', stageText || _levelWord(lvl));
+    if (typeof closeness === 'number') {
+      setText('stat-level-sub', `Closeness ${Math.round(closeness)}% · Level ${lvl}`);
+    } else {
+      setText('stat-level-sub', `Level ${lvl} · grown over time`);
+    }
   } catch (_) {}
 }
 
@@ -2084,8 +2195,6 @@ document.getElementById('identity-modal').addEventListener('click', (e) => {
 
 // ── Skills ───────────────────────────────────────────────────────────────────
 // ── ClawHub Marketplace ──────────────────────────────────────────────────────
-
-function _esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
 
 // ── Access token ─────────────────────────────────────────────────────────────
 // When the server has web.accessToken set (always, when it's reachable from
@@ -2660,7 +2769,7 @@ async function loadPersona() {
               <dt class="text-[.7rem] text-pink-300/70 uppercase tracking-widest mb-1.5 flex items-center gap-1.5">
                 <span aria-hidden="true">${emoji}</span>${k}
               </dt>
-              <dd class="text-[1.0625rem] text-white leading-snug font-medium">${v || '<span class="text-gray-600">—</span>'}</dd>
+              <dd class="text-[1.0625rem] text-white leading-snug font-medium">${v ? escapeHTML(v) : '<span class="text-gray-600">—</span>'}</dd>
             </div>
           `).join('')}
         </dl>
@@ -2703,7 +2812,7 @@ async function loadMemoryGallery() {
         <div class="col-span-full rounded-2xl border border-pink-400/15 bg-gradient-to-br from-surface-900/60 to-purple-900/10 p-10 text-center">
           <div class="text-3xl mb-2">📷</div>
           <p class="text-[.95rem] text-gray-300">No photos shared yet.</p>
-          <p class="text-[.8rem] text-gray-500 mt-1">Ask them to send a selfie or candid on Telegram — it'll show up here.</p>
+          <p class="text-[.8rem] text-gray-500 mt-1">Ask them to send a selfie or candid in Chat, LINE, or Telegram — it'll show up here.</p>
         </div>`;
       if (countEl) countEl.textContent = '';
       return;
@@ -2715,21 +2824,44 @@ async function loadMemoryGallery() {
       const t = it.timestamp ? new Date(it.timestamp).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '';
       const isCandid = (it.kind || '').startsWith('candid');
       const kindEmoji = isCandid ? '📸' : '🤳';
+      const isPinned = !!it.pinned;
+      const safeFile = escapeHTML(it.filename || '');
       return `
-        <button onclick="openMemoryLightbox(${idx})"
-                class="group relative aspect-square rounded-xl overflow-hidden border border-pink-400/15 bg-surface-900 shadow-md hover:shadow-pink-500/20 hover:border-pink-400/40 transition-all">
-          <img src="${it.url}" loading="lazy" alt=""
-               class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" />
-          <div class="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-3 text-left">
-            <div class="text-[.65rem] text-pink-300/90 uppercase tracking-widest mb-1">${kindEmoji} ${t || ''}</div>
-            <div class="text-[.78rem] text-white leading-snug line-clamp-2">${escapeHTML(cap)}</div>
-          </div>
-        </button>`;
+        <div class="group relative aspect-square rounded-xl overflow-hidden border ${isPinned ? 'border-amber-400/50' : 'border-pink-400/15'} bg-surface-900 shadow-md hover:shadow-pink-500/20 hover:border-pink-400/40 transition-all">
+          <button type="button" onclick="openMemoryLightbox(${idx})" class="w-full h-full block">
+            <img src="${it.url}" loading="lazy" alt=""
+                 class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" />
+            <div class="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-3 text-left">
+              <div class="text-[.65rem] text-pink-300/90 uppercase tracking-widest mb-1">${kindEmoji} ${t || ''}</div>
+              <div class="text-[.78rem] text-white leading-snug line-clamp-2">${escapeHTML(cap)}</div>
+            </div>
+          </button>
+          <button type="button" onclick="event.stopPropagation(); togglePhotoPin('${safeFile}', ${!isPinned})"
+                  title="${isPinned ? 'Unpin photo' : 'Pin photo (keep forever)'}"
+                  class="absolute top-2 right-2 px-2 py-0.5 rounded-full text-[.68rem] font-medium backdrop-blur-sm transition ${isPinned ? 'bg-amber-500/80 text-black' : 'bg-black/50 text-gray-200 opacity-0 group-hover:opacity-100'}">
+            ${isPinned ? '📌 Pinned' : '📌 Pin'}
+          </button>
+        </div>`;
     }).join('');
     _galleryItems = items;
   } catch (e) {
     section.classList.add('hidden');
     console.error('gallery:', e);
+  }
+}
+
+async function togglePhotoPin(filename, pinned) {
+  if (!filename) return;
+  try {
+    const r = await fetch(`/api/sanctum/photo/${encodeURIComponent(filename)}/pin`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pinned: !!pinned }),
+    });
+    if (r.ok) await loadMemoryGallery();
+  } catch (e) {
+    console.error('pin toggle:', e);
   }
 }
 
@@ -3148,6 +3280,7 @@ function openGettingStartedModal() {
 }
 
 function closeGettingStartedModal() {
+  localStorage.setItem('herandhim_getting_started_done', '1');
   const modal = document.getElementById('getting-started-modal');
   if (modal) modal.classList.add('hidden');
 }
@@ -3177,6 +3310,7 @@ async function openConnectTelegramPanel() {
 }
 
 function closeConnectTelegramPanel() {
+  localStorage.setItem('herandhim_getting_started_done', '1');
   document.getElementById('connect-tg-modal').classList.add('hidden');
 }
 
@@ -3210,6 +3344,7 @@ async function submitConnectTelegram() {
     }
     status.textContent = '✓ Connected — send your bot a message to say hi.';
     status.className = 'text-xs text-emerald-400 min-h-[1.2em]';
+    localStorage.setItem('herandhim_getting_started_done', '1');
     setTimeout(() => {
       closeConnectTelegramPanel();
       if (typeof loadIntegrations === 'function') loadIntegrations();
@@ -3231,8 +3366,10 @@ async function maybeOpenWizardOnFirstLoad() {
       openSetupWizard();
       return;
     }
-    // Wizard done — but maybe they haven't connected Telegram yet.
-    openConnectTelegramPanel();
+    // Wizard done — prompt Telegram only if the user hasn't picked a channel yet.
+    if (!localStorage.getItem('herandhim_getting_started_done')) {
+      openConnectTelegramPanel();
+    }
   } catch (e) { /* network blip — silent */ }
 }
 
@@ -3547,7 +3684,7 @@ async function maybeAskForLlmKey() {
     ready = (await r.json()).providerReady !== false;
   } catch (_) { return false; }
   if (ready) return false;
-  if (sessionStorage.getItem('herandhim_skip_llm_key') === '1') return true;
+  if (sessionStorage.getItem('herandhim_skip_llm_key') === '1') return false;
 
   const opts = LLM_PROVIDERS.map(([k, label]) =>
     `<option value="${k}">${label}</option>`).join('');
@@ -3595,6 +3732,7 @@ async function maybeAskForLlmKey() {
     sessionStorage.setItem('herandhim_skip_llm_key', '1');
     document.removeEventListener('keydown', onEsc);
     el.remove();
+    maybeOpenWizardOnFirstLoad();
   };
   skip.onclick = skipModal;
   closeBtn.onclick = skipModal;
@@ -4108,6 +4246,7 @@ function renderSettingsForm() {
 
   // Proactive
   setChk('cfg-proactive-enabled', _cfgGet(c, 'proactive', 'enabled') !== false);
+  setChk('cfg-proactive-dReflection', _cfgGet(c, 'proactive', 'dReflection') !== false);
   setVal('cfg-proactive-maxDaily', _cfgGet(c, 'proactive', 'maxDaily') ?? 6);
   setVal('cfg-proactive-quietStart', String(_cfgGet(c, 'proactive', 'quietStart') ?? 0));
   setVal('cfg-proactive-quietEnd', String(_cfgGet(c, 'proactive', 'quietEnd') ?? 8));
@@ -4123,6 +4262,11 @@ function renderSettingsForm() {
   setVal('cfg-relationship-conflictSensitivity', _cfgGet(c, 'relationship', 'conflictSensitivity') || 'realistic');
   setChk('cfg-life-busyMode', _cfgGet(c, 'life', 'busyMode') !== false);
   setChk('cfg-life-humanImperfection', _cfgGet(c, 'life', 'humanImperfection') !== false);
+  setVal('cfg-web-textDebounceSec', _cfgGet(c, 'web', 'textDebounceSec') ?? 1.5);
+  setChk('cfg-web-burstPacing', _cfgGet(c, 'web', 'burstPacing') !== false);
+  setVal('cfg-line-textDebounceSec', _cfgGet(c, 'channels', 'line', 'textDebounceSec') ?? 1.8);
+  setVal('cfg-line-burstMode', _cfgGet(c, 'channels', 'line', 'burstMode') || 'economy');
+  setChk('cfg-line-sendStickers', _cfgGet(c, 'channels', 'line', 'sendStickers') !== false);
 
   // Selfies
   setChk('cfg-selfie-enabled', _cfgGet(c, 'selfie', 'enabled') !== false);
@@ -4158,6 +4302,9 @@ function renderSettingsForm() {
   setVal('cfg-stt-local-language', _cfgGet(c, 'stt', 'local', 'language') || 'auto');
 
   setVal('cfg-tts-provider', _cfgGet(c, 'tts', 'provider') || 'auto');
+  setChk('cfg-tts-voiceSurprise', _cfgGet(c, 'tts', 'voiceSurprise') !== false);
+  setVal('cfg-tts-voiceSurpriseCooldownHours', _cfgGet(c, 'tts', 'voiceSurpriseCooldownHours') ?? 24);
+  setVal('cfg-tts-voiceSurpriseMaxChars', _cfgGet(c, 'tts', 'voiceSurpriseMaxChars') ?? 220);
   setVal('cfg-elevenlabs-voiceId', _cfgGet(c, 'elevenlabs', 'voiceId') || 'ByhETIclHirOlWnWKhHc');
   setVal('cfg-elevenlabs-model', _cfgGet(c, 'elevenlabs', 'model') || '');
   setVal('cfg-tts-local-engine', _cfgGet(c, 'tts', 'local', 'engine') || 'piper');
@@ -4184,7 +4331,8 @@ function renderSettingsForm() {
   setChk('cfg-agent-wishlistEnabled', _cfgGet(c, 'agent', 'wishlistEnabled') !== false);
   setChk('cfg-agent-bucketListEnabled', _cfgGet(c, 'agent', 'bucketListEnabled') !== false);
   setChk('cfg-safety-classifier', _cfgGet(c, 'safety', 'classifier') !== false);
-  setChk('cfg-isolation-perGroup', _cfgGet(c, 'isolation', 'perGroup') !== false);
+  setChk('cfg-isolation-perGroup', _cfgGet(c, 'isolation', 'perGroup') === true);
+  setChk('cfg-agent-idleOnlyCompaction', _cfgGet(c, 'agent', 'idleOnlyCompaction') !== false);
   setChk('cfg-agent-verbose', _cfgGet(c, 'agent', 'verbose') === true);
 
   // Memory & Storage
@@ -4277,6 +4425,7 @@ async function saveAppSettings() {
   const patch = {
     proactive: {
       enabled: document.getElementById('cfg-proactive-enabled').checked,
+      dReflection: document.getElementById('cfg-proactive-dReflection')?.checked !== false,
       maxDaily: _reqInt('cfg-proactive-maxDaily', 6),
       quietStart: _reqInt('cfg-proactive-quietStart', 0),
       quietEnd: _reqInt('cfg-proactive-quietEnd', 8),
@@ -4284,6 +4433,10 @@ async function saveAppSettings() {
       probMax: _reqFloat('cfg-proactive-probMax', 5 / 288),
       chatId: _optInt('cfg-proactive-chatId'),
       lineUserId: document.getElementById('cfg-proactive-lineUserId').value.trim() || null,
+    },
+    web: {
+      textDebounceSec: _reqFloat('cfg-web-textDebounceSec', 1.5),
+      burstPacing: document.getElementById('cfg-web-burstPacing')?.checked !== false,
     },
     relationship: {
       startMode: (document.getElementById('cfg-relationship-startMode') || {}).value || 'just_met',
@@ -4324,6 +4477,9 @@ async function saveAppSettings() {
     },
     tts: {
       provider: document.getElementById('cfg-tts-provider').value,
+      voiceSurprise: document.getElementById('cfg-tts-voiceSurprise')?.checked !== false,
+      voiceSurpriseCooldownHours: _reqFloat('cfg-tts-voiceSurpriseCooldownHours', 24),
+      voiceSurpriseMaxChars: _reqInt('cfg-tts-voiceSurpriseMaxChars', 220),
       local: {
         engine: document.getElementById('cfg-tts-local-engine').value,
         voice: document.getElementById('cfg-tts-local-voice').value.trim(),
@@ -4345,6 +4501,9 @@ async function saveAppSettings() {
       line: {
         replyInKindVoice: document.getElementById('cfg-line-replyInKindVoice').value,
         imageDebounceSec: _reqFloat('cfg-line-imageDebounceSec', 2.5),
+        textDebounceSec: _reqFloat('cfg-line-textDebounceSec', 1.8),
+        burstMode: (document.getElementById('cfg-line-burstMode') || {}).value || 'economy',
+        sendStickers: document.getElementById('cfg-line-sendStickers')?.checked !== false,
       },
     },
     agent: {
@@ -4353,6 +4512,7 @@ async function saveAppSettings() {
       autoCompactThreshold: _reqInt('cfg-agent-autoCompactThreshold', 0),
       wishlistEnabled: document.getElementById('cfg-agent-wishlistEnabled').checked,
       bucketListEnabled: document.getElementById('cfg-agent-bucketListEnabled').checked,
+      idleOnlyCompaction: document.getElementById('cfg-agent-idleOnlyCompaction')?.checked !== false,
       verbose: document.getElementById('cfg-agent-verbose').checked,
     },
     tools: { runCommand: runCmdVal },

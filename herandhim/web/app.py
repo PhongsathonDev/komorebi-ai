@@ -13,6 +13,7 @@ import contextvars
 import copy
 import json
 import logging
+import math
 import os
 import time
 from pathlib import Path
@@ -156,6 +157,7 @@ def create_app(
     # Sanctum landing-page APIs
     from . import sanctum_api
     app.add_api_route("/api/sanctum/photos", sanctum_api.photos, methods=["GET"])
+    app.add_api_route("/api/sanctum/photo/{filename}/pin", sanctum_api.pin_photo, methods=["POST"])
     app.add_api_route("/api/sanctum/photo/{filename}", sanctum_api.photo, methods=["GET"])
     app.add_api_route("/api/sanctum/status", sanctum_api.status, methods=["GET"])
     app.add_api_route("/api/sanctum/milestones", sanctum_api.milestones, methods=["GET"])
@@ -828,6 +830,8 @@ def _validate_float_field(
         parsed = float(val)
     except (TypeError, ValueError):
         return f"{label} must be a number."
+    if not math.isfinite(parsed):
+        return f"{label} must be a finite number."
     if min_val is not None and parsed < min_val:
         return f"{label} must be >= {min_val}."
     if max_val is not None and parsed > max_val:
@@ -935,6 +939,8 @@ def _validate_config_dict(cfg: dict) -> str | None:
         ):
             if err:
                 return err
+        if "idleOnlyCompaction" in agent_cfg and not isinstance(agent_cfg["idleOnlyCompaction"], bool):
+            return "agent.idleOnlyCompaction must be a boolean."
 
     channels = cfg.get("channels")
     if isinstance(channels, dict):
@@ -962,12 +968,41 @@ def _validate_config_dict(cfg: dict) -> str | None:
         if isinstance(line, dict):
             for err in (
                 _validate_float_field(line, "imageDebounceSec", "channels.line.imageDebounceSec", min_val=0.0),
+                _validate_float_field(line, "textDebounceSec", "channels.line.textDebounceSec", min_val=0.0),
                 _validate_int_field(line, "monthlyPushCap", "channels.line.monthlyPushCap", min_val=0),
             ):
                 if err:
                     return err
             if "sendStickers" in line and not isinstance(line["sendStickers"], bool):
                 return "channels.line.sendStickers must be a boolean."
+            if "burstMode" in line and line["burstMode"] is not None:
+                bm = str(line["burstMode"]).strip().lower()
+                if bm not in ("economy", "realistic"):
+                    return f"channels.line.burstMode must be 'economy' or 'realistic', got {line['burstMode']!r}."
+                line["burstMode"] = bm
+
+    web_cfg = cfg.get("web")
+    if isinstance(web_cfg, dict):
+        err = _validate_float_field(web_cfg, "textDebounceSec", "web.textDebounceSec", min_val=0.0)
+        if err:
+            return err
+        if "burstPacing" in web_cfg and not isinstance(web_cfg["burstPacing"], bool):
+            return "web.burstPacing must be a boolean."
+
+    tts_cfg = cfg.get("tts")
+    if isinstance(tts_cfg, dict):
+        if "voiceSurprise" in tts_cfg and not isinstance(tts_cfg["voiceSurprise"], bool):
+            return "tts.voiceSurprise must be a boolean."
+        for err in (
+            _validate_float_field(
+                tts_cfg, "voiceSurpriseCooldownHours", "tts.voiceSurpriseCooldownHours", min_val=1.0,
+            ),
+            _validate_int_field(
+                tts_cfg, "voiceSurpriseMaxChars", "tts.voiceSurpriseMaxChars", min_val=40,
+            ),
+        ):
+            if err:
+                return err
 
     if isinstance(proactive, dict) and "dReflection" in proactive:
         if not isinstance(proactive["dReflection"], bool):
@@ -1048,9 +1083,8 @@ async def _api_config_save(request: Request):
         cfg_path = config.HERANDHIM_HOME / "herandhim.json"
 
     try:
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        json_text = json.dumps(new_config, indent=2, ensure_ascii=False)
-        cfg_path.write_text(json_text + "\n", encoding="utf-8")
+        from ..core.jsonl_utils import atomic_write_json
+        atomic_write_json(cfg_path, new_config)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"Write failed: {exc}"}, status_code=500)
 
@@ -1201,12 +1235,14 @@ async def _api_memories(limit: int = 200):
     payload small.
     """
     agent = _get_agent()
-    if agent is None:
-        return {"total": 0, "entries": []}
-
-    # MemoryStorage keeps {key: {value, updated}} — use list_entries() so
-    # updates written by LINE/Telegram are synced from disk.
-    raw = agent.memory.storage.list_entries()
+    if agent is not None:
+        # MemoryStorage keeps {key: {value, updated}} — use list_entries() so
+        # updates written by LINE/Telegram are synced from disk.
+        raw = agent.memory.storage.list_entries()
+    else:
+        from ..core.memory.storage import MemoryStorage
+        mem_dir = config.get("memory", "dir", env="HERANDHIM_MEMORY_DIR")
+        raw = MemoryStorage(mem_dir).list_entries()
     entries = [
         {"key": k, "value": str(v.get("value", "")), "updated": v.get("updated", "")}
         for k, v in raw.items()
@@ -1230,20 +1266,24 @@ async def _api_identity():
         WEB_SEARCH_TOOL,
     )
 
-    def _read_md(directory: str) -> str | None:
+    def _read_md(directory: str, preferred: str | None = None) -> str | None:
         p = Path(directory)
         if p.is_file():
             return p.read_text(encoding="utf-8").strip()
         if p.is_dir():
+            if preferred:
+                pref_file = p / preferred
+                if pref_file.is_file():
+                    return pref_file.read_text(encoding="utf-8").strip()
             for f in sorted(p.iterdir()):
                 if f.suffix in (".md", ".txt") and f.is_file():
                     return f.read_text(encoding="utf-8").strip()
         return None
 
     home = config.HERANDHIM_HOME
-    soul = _read_md(str(home / "context" / "soul"))
-    persona = _read_md(str(home / "context" / "persona"))
-    tools_notes = _read_md(str(home / "context" / "tools"))
+    soul = _read_md(str(home / "context" / "soul"), preferred="SOUL.md")
+    persona = _read_md(str(home / "context" / "persona"), preferred="persona.md")
+    tools_notes = _read_md(str(home / "context" / "tools"), preferred="TOOLS.md")
     index_file = home / "context" / "memory" / "INDEX.md"
     index_content = None
     if index_file.is_file():

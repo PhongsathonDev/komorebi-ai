@@ -23,6 +23,7 @@ from typing import Any
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
+from ..core import timectx
 from ..core.image_gen.photo_album import PhotoAlbum
 
 logger = logging.getLogger(__name__)
@@ -34,10 +35,12 @@ logger = logging.getLogger(__name__)
 def _build_hero_caption(entry: dict) -> str:
     """Best-effort caption for a photo card.
 
-    Selfies have an explicit ``activity`` in their stored prompt; candid
-    shots have a category emoji.  Either way we fall back to a generic
-    "Latest snapshot" so the UI never shows blank.
+    Prefers explicit ``caption`` stored in PhotoAlbum, then ``activity``,
+    then candid category label, falling back to a generic caption.
     """
+    explicit = (entry.get("caption") or "").strip()
+    if explicit:
+        return explicit
     kind = entry.get("kind") or ""
     activity = (entry.get("metadata") or {}).get("activity") or entry.get("activity")
     if activity:
@@ -72,13 +75,46 @@ async def photos(request: Request) -> JSONResponse:
         if not filename:
             continue
         items.append({
+            "id":        e.get("id"),
             "filename":  filename,
             "url":       f"/api/sanctum/photo/{filename}",
             "kind":      e.get("kind"),
+            "owner":     e.get("owner", "companion"),
+            "pinned":    bool(e.get("pinned", False)),
             "caption":   _build_hero_caption(e),
             "timestamp": e.get("timestamp"),
         })
     return JSONResponse({"items": items, "total": len(items)})
+
+
+async def pin_photo(filename: str, request: Request) -> JSONResponse:
+    """Pin or unpin a photo in the shared PhotoAlbum."""
+    safe_name = Path(filename).name
+    if safe_name != filename:
+        raise HTTPException(status_code=400, detail="bad filename")
+
+    body: dict[str, Any] = {}
+    try:
+        raw = await request.body()
+        if raw:
+            parsed = await request.json()
+            if isinstance(parsed, dict):
+                body = parsed
+    except Exception:
+        raise HTTPException(status_code=400, detail="invalid JSON body")
+
+    album = PhotoAlbum()
+    existing = album.get_entry(safe_name)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="photo not found")
+
+    if "pinned" in body:
+        target_pinned = bool(body["pinned"])
+    else:
+        target_pinned = not bool(existing.get("pinned", False))
+
+    album.pin(safe_name, pinned=target_pinned)
+    return JSONResponse({"ok": True, "filename": safe_name, "pinned": target_pinned})
 
 
 
@@ -131,9 +167,10 @@ async def status(request: Request) -> JSONResponse:
         life_status = life_sim.get_current_activity()
         if life_status.get("has_plan") and life_status.get("activity"):
             act = str(life_status["activity"]).strip()
-            if life_status.get("availability") == "sleeping":
+            avail = str(life_status.get("availability") or "").lower()
+            if avail == "sleeping":
                 tagline = f"Sleeping · {act[:40]}"
-            elif life_status.get("availability") in ("busy", "commuting"):
+            elif avail in ("busy", "commuting") or status_str == "offline":
                 tagline = f"{act[:48]}"
     except Exception:
         life_status = {}
@@ -167,13 +204,15 @@ def _bonding_level_for_score(score: float) -> tuple[int, int, int]:
 
 
 def _format_milestone_when(ts_str: str, *, now: datetime | None = None) -> str:
-    """'Today, 20:40' / 'Yesterday' / 'Oct 12' style."""
+    """'Today, 20:40' / 'Yesterday' / 'Oct 12' style in bot timezone."""
     try:
         ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
     except Exception:
         return ts_str
-    now = now or datetime.now(timezone.utc)
-    delta_days = (now.date() - ts.date()).days
+    now_dt = now or timectx.now_in_bot_tz()
+    if ts.tzinfo is not None and now_dt.tzinfo is not None:
+        ts = ts.astimezone(now_dt.tzinfo)
+    delta_days = (now_dt.date() - ts.date()).days
     if delta_days == 0:
         return f"Today, {ts.strftime('%H:%M')}"
     if delta_days == 1:
@@ -185,10 +224,18 @@ def _format_milestone_when(ts_str: str, *, now: datetime | None = None) -> str:
 
 async def milestones(request: Request) -> JSONResponse:
     rows = _fetch_events(kinds=["milestone", "bonding_level"], limit=20)
-    active_days = _fetch_active_days()
+    sql_active_days = _fetch_active_days()
     turn_count = _fetch_turn_count()
     milestone_count = len([r for r in rows if r.get("kind") == "milestone"])
 
+    rel_state: dict[str, Any] = {}
+    try:
+        from ..core.memory.emotional_graph import RelationshipStore
+        rel_state = RelationshipStore().get_progression_state()
+    except Exception:
+        rel_state = {}
+
+    active_days = max(sql_active_days, int(rel_state.get("active_day_count") or 0))
     score = (active_days * 2.0) + (turn_count * 0.1) + (milestone_count * 5.0)
     level, curr_thresh, next_thresh = _bonding_level_for_score(score)
     progress_pct = 0.0
@@ -209,13 +256,17 @@ async def milestones(request: Request) -> JSONResponse:
 
     return JSONResponse({
         "bonding": {
-            "level":        level,
-            "score":        round(score, 1),
-            "next_at":      next_thresh,
-            "progress_pct": round(progress_pct * 100, 1),
-            "active_days":  active_days,
-            "turn_count":   turn_count,
+            "level":            level,
+            "score":            round(score, 1),
+            "next_at":          next_thresh,
+            "progress_pct":     round(progress_pct * 100, 1),
+            "active_days":      active_days,
+            "turn_count":       turn_count,
+            "stage":            rel_state.get("stage", "just_met"),
+            "closeness":        rel_state.get("closeness", 12.0),
+            "dating_confirmed": bool(rel_state.get("dating_confirmed", False)),
         },
+        "relationship": rel_state,
         "items": items,
     })
 
@@ -287,6 +338,7 @@ def compute_bonding_level(score: float) -> int:
 __all__ = [
     "photo",
     "photos",
+    "pin_photo",
     "status",
     "milestones",
     "compute_bonding_score",
