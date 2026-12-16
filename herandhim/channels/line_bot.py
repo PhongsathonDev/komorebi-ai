@@ -23,6 +23,8 @@ import logging
 from pathlib import Path
 import re
 import secrets
+import shutil
+import subprocess
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -93,6 +95,81 @@ def _split_message(text: str, limit: int = LINE_MAX_TEXT_LEN) -> list[str]:
         chunks.append(text[:split_at].rstrip())
         text = text[split_at:].lstrip()
     return chunks
+
+
+_LINE_VALID_RIK_MODES = ("false", "true", "auto")
+
+
+def format_sticker_cue(message: dict[str, Any], *, is_thai: bool = False) -> str:
+    """Translate an inbound LINE sticker event into a contextual text cue."""
+    package_id = str(message.get("packageId") or "")
+    sticker_id = str(message.get("stickerId") or "")
+    raw_keywords = message.get("keywords") or []
+    keywords = [str(k).strip() for k in raw_keywords if str(k).strip()][:6]
+    sticker_text = str(message.get("text") or "").strip()
+
+    if keywords or sticker_text:
+        if is_thai:
+            parts: list[str] = []
+            if keywords:
+                parts.append(f"สื่ออารมณ์: {', '.join(keywords)}")
+            if sticker_text:
+                parts.append(f"ข้อความบนสติกเกอร์: '{sticker_text}'")
+            return f"[ส่งสติกเกอร์ LINE {' — '.join(parts)}]"
+        parts = []
+        if keywords:
+            parts.append(f"mood: {', '.join(keywords)}")
+        if sticker_text:
+            parts.append(f"caption: '{sticker_text}'")
+        return f"[Sent a LINE sticker ({' — '.join(parts)})]"
+
+    if is_thai:
+        return f"[ส่งสติกเกอร์ LINE มาให้ (package={package_id or '?'}, sticker={sticker_id or '?'})]"
+    return f"[Sent a LINE sticker (package={package_id or '?'}, sticker={sticker_id or '?'})]"
+
+
+def _infer_image_mime(path: str | Path) -> str:
+    ext = Path(path).suffix.lower()
+    if ext == ".png":
+        return "image/png"
+    if ext == ".webp":
+        return "image/webp"
+    return "image/jpeg"
+
+
+def _infer_audio_mime(fmt: str) -> str:
+    f = (fmt or "").lower().lstrip(".")
+    if f == "mp3":
+        return "audio/mpeg"
+    if f == "ogg":
+        return "audio/ogg"
+    if f == "wav":
+        return "audio/wav"
+    return "audio/mp4"
+
+
+def _audio_to_m4a(data: bytes, input_fmt: str) -> bytes | None:
+    """Convert WAV/OGG/MP3 bytes to M4A (AAC) via ffmpeg when available."""
+    if shutil.which("ffmpeg") is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-f", input_fmt, "-i", "pipe:0",
+                "-c:a", "aac", "-b:a", "64k", "-ac", "1",
+                "-movflags", "+frag_keyframe+empty_moov",
+                "-f", "mp4", "pipe:1",
+            ],
+            input=data,
+            capture_output=True,
+            check=True,
+            timeout=30,
+        )
+        return proc.stdout or None
+    except Exception as exc:
+        logger.debug("[LINE] ffmpeg m4a conversion failed: %s", exc)
+        return None
 
 
 def _is_thai() -> bool:
@@ -380,6 +457,94 @@ class LineBot:
                 break
         return ok_all
 
+    async def download_message_content(self, message_id: str) -> tuple[bytes, str]:
+        """Download binary content for an image/audio message from LINE Data API."""
+        client = self._get_client()
+        resp = await client.get(
+            f"{LINE_DATA_API_BASE}/message/{message_id}/content",
+            headers={"Authorization": f"Bearer {self._channel_access_token}"},
+        )
+        resp.raise_for_status()
+        raw_ct = resp.headers.get("content-type", "application/octet-stream")
+        mime = raw_ct.split(";")[0].strip().lower() or "application/octet-stream"
+        return resp.content, mime
+
+    async def send_photo(
+        self,
+        to: str,
+        path: str,
+        caption: str = "",
+        reply_token: str | None = None,
+    ) -> bool:
+        """Send an image message (requires HTTPS ``channels.line.publicBaseUrl``)."""
+        if not self._public_base_url.startswith("https://"):
+            logger.warning(
+                "[LINE] Cannot send photo %s: set channels.line.publicBaseUrl to an HTTPS URL "
+                "(e.g. Cloudflare Tunnel / ngrok) for LINE image messages.",
+                path,
+            )
+            return False
+        img_path = Path(path)
+        if not img_path.is_file():
+            logger.warning("[LINE] Photo file does not exist: %s", path)
+            return False
+        mime = _infer_image_mime(img_path)
+        token = self.media_store.register_file(img_path, mime)
+        url = f"{self._public_base_url}/media/line/{token}"
+        messages: list[dict[str, Any]] = [
+            {"type": "image", "originalContentUrl": url, "previewImageUrl": url},
+        ]
+        if caption and caption.strip():
+            messages.append({"type": "text", "text": caption.strip()[:LINE_MAX_TEXT_LEN]})
+        return await self._send_reply_or_push(to, reply_token, messages)
+
+    async def send_voice(
+        self,
+        to: str,
+        voice: bytes | str,
+        duration_ms: int = 5000,
+        caption: str = "",
+        reply_token: str | None = None,
+    ) -> bool:
+        """Send an audio message (requires HTTPS ``channels.line.publicBaseUrl``)."""
+        if not self._public_base_url.startswith("https://"):
+            logger.warning(
+                "[LINE] Cannot send voice reply: channels.line.publicBaseUrl must be HTTPS."
+            )
+            return False
+
+        fmt = "m4a"
+        if isinstance(voice, (str, Path)):
+            p = Path(voice)
+            if not p.is_file():
+                return False
+            fmt = p.suffix.lower().lstrip(".") or "m4a"
+            data = p.read_bytes()
+        else:
+            data = bytes(voice)
+
+        if fmt in ("wav", "ogg"):
+            converted = _audio_to_m4a(data, fmt)
+            if converted:
+                data = converted
+                fmt = "m4a"
+            elif fmt == "wav":
+                return False
+
+        mime = _infer_audio_mime(fmt)
+        token = self.media_store.register_bytes(data, mime)
+        url = f"{self._public_base_url}/media/line/{token}"
+        messages: list[dict[str, Any]] = [
+            {
+                "type": "audio",
+                "originalContentUrl": url,
+                "duration": max(500, int(duration_ms or 5000)),
+            }
+        ]
+        if caption and caption.strip():
+            messages.append({"type": "text", "text": caption.strip()[:LINE_MAX_TEXT_LEN]})
+        return await self._send_reply_or_push(to, reply_token, messages)
+
     # ── Identity & user capture ──────────────────────────────────────────────
 
     def _maybe_save_user_id(self, user_id: str) -> None:
@@ -558,6 +723,174 @@ class LineBot:
 
         return False
 
+    async def _remember_their_photo(self, agent, image_part: dict[str, Any]) -> None:
+        """Describe a photo the user sent in one line and store in long-term memory."""
+        try:
+            provider = getattr(agent, "provider", None)
+            if provider is None or not getattr(provider, "supports_images", False):
+                return
+            loop = asyncio.get_running_loop()
+
+            def _describe() -> str:
+                r = provider.chat(
+                    messages=[{
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": (
+                                    "Describe this photo in ONE short line (max 15 words) — "
+                                    "what/where/mood. Output only the line."
+                                ),
+                            },
+                            image_part,
+                        ],
+                    }],
+                    tools=[],
+                    temperature=0.2,
+                    max_tokens=60,
+                )
+                return (r.choices[0].message.content or "").strip()
+
+            desc = await loop.run_in_executor(None, _describe)
+            if not desc:
+                return
+            stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+            agent.memory.remember(
+                f"Photo they sent me on {stamp[:10]}: {desc}",
+                key=f"their_photo_{stamp}",
+            )
+            logger.info("[LINE] remembered their photo: %s", desc[:60])
+        except Exception as exc:
+            logger.debug("[LINE] photo memory skipped: %s", exc)
+
+    def _register_file_sender(self, loop: asyncio.AbstractEventLoop, target_id: str) -> None:
+        """Register sync callbacks so agent photo/voice tools can deliver to LINE."""
+        from ..core.tools import set_photo_sender, set_voice_sender
+
+        sid = self._session_id(target_id)
+
+        def _photo_sender(path: str, caption: str = "") -> None:
+            future = asyncio.run_coroutine_threadsafe(
+                self.send_photo(target_id, path, caption=caption), loop
+            )
+            future.result(timeout=60)
+
+        def _voice_sender(path: str, caption: str = "") -> None:
+            async def _do_send() -> None:
+                ok = await self.send_voice(target_id, path, caption=caption)
+                if not ok:
+                    raise RuntimeError("LINE voice send unavailable or failed")
+
+            future = asyncio.run_coroutine_threadsafe(_do_send(), loop)
+            future.result(timeout=60)
+
+        set_photo_sender(sid, _photo_sender)
+        set_voice_sender(sid, _voice_sender)
+
+    def _line_reply_in_kind_mode(self) -> str:
+        from ..core import tts as _tts
+        val = config.get("channels", "line", "replyInKindVoice", default=None)
+        if val is None or val == "":
+            return _tts.reply_in_kind_mode()
+        if isinstance(val, bool):
+            return "true" if val else "false"
+        norm = str(val).strip().lower()
+        return norm if norm in _LINE_VALID_RIK_MODES else _tts.reply_in_kind_mode()
+
+    async def _maybe_send_voice_reply(
+        self, target_id: str, text: str, reply_token: str | None,
+    ) -> bool:
+        """Reply to a voice message with synthesized speech if HTTPS URL & TTS work."""
+        if not self._public_base_url.startswith("https://"):
+            return False
+
+        from ..core import tts
+
+        try:
+            mode = self._line_reply_in_kind_mode()
+            if mode == "false":
+                return False
+            if not tts.should_voice_reply(text):
+                return False
+            speech = tts.strip_for_speech(text)
+            if not speech:
+                return False
+            clip = await tts.synthesize_async(speech)
+            if clip is None:
+                return False
+
+            data = clip.data
+            fmt = clip.format
+            if fmt == "wav":
+                converted = _audio_to_m4a(data, "wav")
+                if not converted:
+                    logger.warning(
+                        "[LINE] TTS produced WAV and ffmpeg is missing; falling back to text"
+                    )
+                    return False
+                data = converted
+                fmt = "m4a"
+            elif fmt == "ogg":
+                converted = _audio_to_m4a(data, "ogg")
+                if converted:
+                    data = converted
+                    fmt = "m4a"
+
+            mime = _infer_audio_mime(fmt)
+            token = self.media_store.register_bytes(data, mime)
+            url = f"{self._public_base_url}/media/line/{token}"
+            duration_ms = max(1500, min(60000, len(speech) * 140))
+            return await self._send_reply_or_push(
+                target_id,
+                reply_token,
+                [{"type": "audio", "originalContentUrl": url, "duration": duration_ms}],
+            )
+        except Exception as exc:
+            logger.warning("[LINE] Voice reply failed (%s); falling back to text", exc)
+            return False
+
+    async def _transcribe_audio_message(
+        self, message_id: str, target_id: str, reply_token: str | None,
+    ) -> str | None:
+        """Download a LINE audio message and transcribe it with core.stt."""
+        from ..core.stt import no_key_message, transcribe_bytes_async
+
+        try:
+            audio_bytes, mime = await self.download_message_content(message_id)
+        except Exception as exc:
+            logger.warning("[LINE] Failed to download audio %s: %s", message_id, exc)
+            return None
+
+        if mime in ("application/octet-stream", ""):
+            mime = "audio/mp4"
+
+        try:
+            transcript = await transcribe_bytes_async(audio_bytes, mime)
+        except Exception as exc:
+            logger.warning("[LINE] Audio transcription failed: %s", exc)
+            await self._send_reply_or_push(
+                target_id, reply_token, [{"type": "text", "text": f"Voice transcription failed: {exc}"}],
+            )
+            return None
+
+        if transcript is None:
+            await self._send_reply_or_push(
+                target_id, reply_token, [{"type": "text", "text": no_key_message()}],
+            )
+            return None
+
+        if not transcript.strip():
+            msg = (
+                "เมื่อกี้เสียงไม่ค่อยชัดเลย ลองพูดใหม่อีกทีได้ไหม"
+                if _is_thai()
+                else "Could not recognise any speech in the audio."
+            )
+            await self._send_reply_or_push(target_id, reply_token, [{"type": "text", "text": msg}])
+            return None
+
+        return transcript
+
     async def _handle_message_event(self, event: dict[str, Any]) -> None:
         target_id, user_id = self._extract_source_ids(event)
         reply_token = event.get("replyToken")
@@ -579,15 +912,48 @@ class LineBot:
 
         message = event.get("message") or {}
         msg_type = message.get("type", "")
-        if msg_type != "text":
-            return
+        message_id = str(message.get("id") or "")
 
-        user_text = (message.get("text") or "").strip()
-        if not user_text:
+        user_text = ""
+        image_parts: list[dict[str, Any]] = []
+        has_voice = False
+
+        if msg_type == "text":
+            user_text = (message.get("text") or "").strip()
+            if not user_text:
+                return
+        elif msg_type == "image":
+            if not message_id:
+                return
+            try:
+                img_bytes, mime = await self.download_message_content(message_id)
+            except Exception as exc:
+                logger.warning("[LINE] Failed to download image %s: %s", message_id, exc)
+                return
+            if not mime.startswith("image/"):
+                mime = "image/jpeg"
+            b64 = base64.b64encode(img_bytes).decode("ascii")
+            image_parts.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime};base64,{b64}"},
+            })
+        elif msg_type == "audio":
+            if not message_id:
+                return
+            has_voice = True
+            transcript = await self._transcribe_audio_message(message_id, target_id, reply_token)
+            if transcript is None:
+                return
+            user_text = transcript
+        elif msg_type == "sticker":
+            user_text = format_sticker_cue(message, is_thai=_is_thai())
+        else:
             return
 
         sid = self._session_id(target_id)
-        if user_text.startswith("/") and await self._handle_command(user_text, sid, target_id, reply_token):
+        if msg_type == "text" and user_text.startswith("/") and await self._handle_command(
+            user_text, sid, target_id, reply_token
+        ):
             return
 
         agent = self._sm.get_or_create(sid)
@@ -609,13 +975,38 @@ class LineBot:
             agent._ignored_count = _pstate.unanswered(sid)
             _pstate.clear(sid)
 
+        if is_companion and image_parts:
+            asyncio.create_task(self._remember_their_photo(agent, image_parts[0]))
+
+        queued = agent.consume_attachments() if hasattr(agent, "consume_attachments") else []
+        all_attachments = list(queued) + image_parts
+
+        if all_attachments:
+            if is_companion:
+                placeholder = (
+                    "（ส่งรูปภาพมาให้ดู ช่วยดูแล้วตอบกลับอย่างเป็นธรรมชาติ）"
+                    if _is_thai()
+                    else "（I sent you a photo — take a look and respond naturally）"
+                )
+            else:
+                placeholder = "What's in this image?"
+            chat_input: Any = [
+                {"type": "text", "text": user_text or placeholder},
+                *all_attachments,
+            ]
+        else:
+            chat_input = user_text
+
+        reply_in_kind = has_voice and self._line_reply_in_kind_mode() != "false"
+
         if (event.get("source") or {}).get("type", "user") == "user" and user_id:
             asyncio.create_task(self.show_loading_animation(user_id))
 
         try:
             async with self._sm.acquire(sid):
                 loop = asyncio.get_running_loop()
-                reply = await loop.run_in_executor(None, agent.chat, user_text)
+                self._register_file_sender(loop, target_id)
+                reply = await loop.run_in_executor(None, agent.chat, chat_input)
         except Exception as exc:
             logger.exception("[LINE] Agent error")
             await self._send_reply_or_push(
@@ -635,6 +1026,11 @@ class LineBot:
                 await asyncio.sleep(min(reply_delay(reply), 5.0))
             except Exception:
                 pass
+
+        if reply_in_kind and await self._maybe_send_voice_reply(target_id, cleaned, reply_token):
+            return
+
+        if is_companion:
             parts = [p[:LINE_MAX_TEXT_LEN] for p in split_burst(cleaned) if p.strip()]
         else:
             parts = _split_message(cleaned, limit=LINE_MAX_TEXT_LEN)
