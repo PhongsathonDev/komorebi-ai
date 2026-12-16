@@ -373,6 +373,7 @@
             </div>
           </div>
           <div class="border-t border-surface-700/50 px-6 py-4 bg-surface-900/60 backdrop-blur-sm shrink-0">
+            <div id="starter-chips" class="hidden max-w-[900px] mx-auto mb-2.5 flex flex-wrap gap-2"></div>
             <div id="image-preview" class="hidden max-w-[900px] mx-auto mb-2 flex items-center gap-2">
               <img id="image-preview-img" class="h-16 rounded-lg border border-surface-700" alt="preview">
               <button onclick="clearImageAttachment()" class="text-gray-500 hover:text-white text-xs">&times; Remove</button>
@@ -593,6 +594,62 @@
                 </div>
               </div>
               <p class="text-[.72rem] text-gray-500 -mt-2">No check-ins while you sleep. Overnight ranges like 23:00 → 07:00 work too.</p>
+            </div>
+
+            <!-- Relationship Progression (4.1) -->
+            <div class="section-card space-y-4">
+              <div>
+                <h3 class="text-lg text-white">Relationship Progression</h3>
+                <p class="text-xs text-gray-400 mt-1">Control your starting relationship stage and how quickly closeness grows over active days.</p>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Starting stage</label>
+                  <select id="cfg-relationship-startMode" class="input-field" onchange="markSettingsDirty()">
+                    <option value="just_met">Just Met (เพิ่งรู้จักกันใหม่ๆ · Default)</option>
+                    <option value="dating">Already Dating (เริ่มเป็นแฟนเลย)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Progression pacing</label>
+                  <select id="cfg-relationship-pacing" class="input-field" onchange="markSettingsDirty()">
+                    <option value="fast">Fast (2–3 days)</option>
+                    <option value="balanced">Balanced (1–2 weeks · Default)</option>
+                    <option value="slow_burn">Slow Burn (3–4 weeks)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs text-gray-400 mb-1.5">Conflict sensitivity</label>
+                  <select id="cfg-relationship-conflictSensitivity" class="input-field" onchange="markSettingsDirty()">
+                    <option value="gentle">อ่อนโยน (Gentle — แทบไม่งอน ใจเย็น)</option>
+                    <option value="realistic">สมจริง (Realistic · Default)</option>
+                    <option value="sensitive">ขี้งอน (Sensitive — อ่อนไหวง่าย งอนน่ารัก)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-white/[.05]">
+                <label class="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div class="text-xs text-gray-200 font-medium">Busy Mode (โหมดยุ่ง / หลับตามตาราง)</div>
+                    <div class="text-[.6875rem] text-gray-500">Reply briefly during busy/sleeping hours and follow up once free.</div>
+                  </div>
+                  <label class="toggle-switch shrink-0">
+                    <input id="cfg-life-busyMode" type="checkbox" onchange="markSettingsDirty()">
+                    <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                  </label>
+                </label>
+                <label class="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div class="text-xs text-gray-200 font-medium">Human Imperfection (พิมพ์ผิดแก้บ้างเล็กน้อย)</div>
+                    <div class="text-[.6875rem] text-gray-500">Rare natural typo with a quick *correction* bubble.</div>
+                  </div>
+                  <label class="toggle-switch shrink-0">
+                    <input id="cfg-life-humanImperfection" type="checkbox" onchange="markSettingsDirty()">
+                    <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                  </label>
+                </label>
+              </div>
             </div>
 
             <!-- Daily Selfies (Simple) -->
@@ -1398,8 +1455,12 @@ async function loadChatHistory(force = false) {
         if (c.startsWith('[Memory Refresh') || c.startsWith('--- Real-time Context')) return false;
         return true;
       });
-    if (!msgs.length) return;
+    if (!msgs.length) {
+      await loadFirstGreetingIfEmpty();
+      return;
+    }
 
+    hideStarterChips();
     const container = document.getElementById('chat-messages');
     const placeholder = container.querySelector('.text-center, .empty-state');
     if (placeholder) placeholder.remove();
@@ -1410,6 +1471,57 @@ async function loadChatHistory(force = false) {
     }
     scrollChat();
   } catch (e) { console.error('chat history:', e); }
+}
+
+function hideStarterChips() {
+  const box = document.getElementById('starter-chips');
+  if (box) {
+    box.innerHTML = '';
+    box.classList.add('hidden');
+  }
+}
+
+function renderStarterChips(starters) {
+  const box = document.getElementById('starter-chips');
+  if (!box || !Array.isArray(starters) || !starters.length) {
+    hideStarterChips();
+    return;
+  }
+  box.innerHTML = '';
+  for (const text of starters.slice(0, 4)) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'px-3 py-1.5 rounded-full text-xs border border-brand-500/40 bg-brand-500/10 text-brand-200 hover:bg-brand-500/20 hover:border-brand-400 transition';
+    btn.textContent = text;
+    btn.onclick = () => {
+      const input = document.getElementById('chat-input');
+      if (input) {
+        input.value = text;
+        hideStarterChips();
+        document.getElementById('chat-form').requestSubmit();
+      }
+    };
+    box.appendChild(btn);
+  }
+  box.classList.remove('hidden');
+}
+
+async function loadFirstGreetingIfEmpty() {
+  try {
+    const r = await fetch('/api/chat/greeting', { credentials: 'include' });
+    if (!r.ok) return;
+    const data = await r.json();
+    if (data.greeting) {
+      const container = document.getElementById('chat-messages');
+      const placeholder = container.querySelector('.text-center, .empty-state');
+      if (placeholder) placeholder.remove();
+      addMessage('bot', data.greeting);
+      renderStarterChips(data.starters || []);
+      scrollChat();
+    }
+  } catch (e) {
+    console.error('first greeting:', e);
+  }
 }
 
 // ── Integrations ─────────────────────────────────────────────────────────────
@@ -2065,10 +2177,20 @@ function connectWebSocket() {
 
   ws.onmessage = (event) => {
     const data = JSON.parse(event.data);
-    if (data.type === 'thinking') { addThinking(); return; }
+    if (data.type === 'thinking') {
+      chatWaiting = true;
+      updateSendButton();
+      addThinking();
+      return;
+    }
     if (data.type === 'stream') {
       removeThinking();
       appendStreamToken(data.content);
+      return;
+    }
+    if (data.type === 'bubble') {
+      removeThinking();
+      addMessage('bot', data.content);
       return;
     }
     // Server says "got your image, waiting for you to tell me what to do".
@@ -2090,7 +2212,9 @@ function connectWebSocket() {
     chatWaiting = false;
     updateSendButton();
     if (data.type === 'response') {
-      addMessage('bot', data.content || streamedText);
+      if (!(Array.isArray(data.bubbles) && data.bubbles.length > 1)) {
+        addMessage('bot', data.content || streamedText);
+      }
     } else if (data.type === 'error') {
       addMessage('bot', 'Error: ' + data.content);
     }
@@ -2351,10 +2475,12 @@ document.getElementById('chat-form').addEventListener('submit', (e) => {
   if ((!msg && !_pendingImage) || chatWaiting || !ws || ws.readyState !== WebSocket.OPEN) return;
 
   const displayMsg = msg || '(image)';
+  hideStarterChips();
   addMessage('user', displayMsg);
 
   const clientTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  if (_pendingImage) {
+  const hasImage = Boolean(_pendingImage);
+  if (hasImage) {
     ws.send(JSON.stringify({ message: msg || 'What is in this image?', image: _pendingImage, clientTimezone }));
     clearImageAttachment();
   } else {
@@ -2362,8 +2488,10 @@ document.getElementById('chat-form').addEventListener('submit', (e) => {
   }
 
   input.value = '';
-  chatWaiting = true;
-  updateSendButton();
+  if (hasImage || msg.startsWith('/')) {
+    chatWaiting = true;
+    updateSendButton();
+  }
 });
 
 // (Wizard modal markup is injected below — see <body> end.)
@@ -2418,15 +2546,17 @@ const WIZARD_STEPS = [
     ],
   },
   {
-    title: 'Personality',
-    subtitle: 'Six dials that define how they show up.',
+    title: 'Personality & Relationship',
+    subtitle: 'Tune how they show up and how fast your relationship grows.',
     fields: [
-      { key: 'archetype',   kind: 'choice', label: '❶ Core archetype' },
-      { key: 'dynamic',     kind: 'choice', label: '❷ Relationship dynamic' },
-      { key: 'tone',        kind: 'choice', label: '❸ How they talk to you' },
-      { key: 'proactivity', kind: 'choice', label: '❹ How often they reach out' },
-      { key: 'stress',      kind: 'choice', label: '❺ When you\'re stressed, they…' },
-      { key: 'deepTalk',    kind: 'choice', label: '❻ Late-night conversation' },
+      { key: 'archetype',             kind: 'choice', label: '❶ Core archetype' },
+      { key: 'dynamic',               kind: 'choice', label: '❷ Relationship dynamic' },
+      { key: 'tone',                  kind: 'choice', label: '❸ How they talk to you' },
+      { key: 'proactivity',           kind: 'choice', label: '❹ How often they reach out' },
+      { key: 'stress',                kind: 'choice', label: '❺ When you\'re stressed, they…' },
+      { key: 'deepTalk',              kind: 'choice', label: '❻ Late-night conversation' },
+      { key: 'relationshipStartMode', kind: 'choice', label: '❼ จุดเริ่มต้นความสัมพันธ์ (Starting Stage)' },
+      { key: 'relationshipPacing',    kind: 'choice', label: '❽ ระดับความเร็วความสัมพันธ์ (Pacing)' },
     ],
   },
   {
@@ -2634,6 +2764,8 @@ async function ensureSetupOptions() {
 async function openSetupWizard(existingChoices = null) {
   await ensureSetupOptions();
   _wizardChoices = existingChoices ? { ...existingChoices } : {};
+  _wizardChoices.relationshipStartMode = _wizardChoices.relationshipStartMode || 'just_met';
+  _wizardChoices.relationshipPacing = _wizardChoices.relationshipPacing || 'balanced';
   _origChoices = existingChoices ? { ...existingChoices } : null;
   _wizardStep = 0;
   // The close button is only shown for users who already completed onboarding
@@ -2933,6 +3065,7 @@ async function wizardNext() {
 const QUICKSTART_DEFAULTS = {
   archetype: 'playful', dynamic: 'romance', tone: 'casual',
   proactivity: 'attentive', stress: 'listen', deepTalk: 'everyday',
+  relationshipStartMode: 'just_met', relationshipPacing: 'balanced',
   userGender: 'other', userAge: '26-35', companionAge: '26-35',
 };
 
@@ -2980,11 +3113,11 @@ async function _wizardSubmit(submitChoices, quick) {
       if (currentTab === 'settings') loadPersona();
       if (quick) {
         // Quick start: straight into the web chat — first message NOW.
-        // Telegram (and personality fine-tuning) are follow-ups, not gates.
+        _historyLoaded = false;
         switchTab('chat');
       } else {
-        // Full flow: hand off to Telegram-connect step.
-        openConnectTelegramPanel();
+        // 4.1: Let user pick Web Chat, LINE, or Telegram explicitly.
+        openGettingStartedModal();
       }
     }, 900);
   } catch (e) {
@@ -3008,6 +3141,28 @@ function flashStatus(msg, kind = '') {
 // Telegram bot token before anything actually works.  Open a modal
 // that explains how to get one from @BotFather and includes the
 // paste-token form inline — no hunting through tabs.
+
+function openGettingStartedModal() {
+  const modal = document.getElementById('getting-started-modal');
+  if (modal) modal.classList.remove('hidden');
+}
+
+function closeGettingStartedModal() {
+  const modal = document.getElementById('getting-started-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+function chooseGettingStartedChannel(channel) {
+  closeGettingStartedModal();
+  if (channel === 'web') {
+    _historyLoaded = false;
+    switchTab('chat');
+  } else if (channel === 'line') {
+    switchTab('integrations');
+  } else if (channel === 'telegram') {
+    openConnectTelegramPanel();
+  }
+}
 
 async function openConnectTelegramPanel() {
   // Don't show if the user already has a token saved.
@@ -3963,6 +4118,11 @@ function renderSettingsForm() {
   onProactiveProbInput(true);
   setVal('cfg-proactive-chatId', _cfgGet(c, 'proactive', 'chatId') ?? '');
   setVal('cfg-proactive-lineUserId', _cfgGet(c, 'proactive', 'lineUserId') ?? '');
+  setVal('cfg-relationship-startMode', _cfgGet(c, 'relationship', 'startMode') || 'just_met');
+  setVal('cfg-relationship-pacing', _cfgGet(c, 'relationship', 'pacing') || 'balanced');
+  setVal('cfg-relationship-conflictSensitivity', _cfgGet(c, 'relationship', 'conflictSensitivity') || 'realistic');
+  setChk('cfg-life-busyMode', _cfgGet(c, 'life', 'busyMode') !== false);
+  setChk('cfg-life-humanImperfection', _cfgGet(c, 'life', 'humanImperfection') !== false);
 
   // Selfies
   setChk('cfg-selfie-enabled', _cfgGet(c, 'selfie', 'enabled') !== false);
@@ -4124,6 +4284,15 @@ async function saveAppSettings() {
       probMax: _reqFloat('cfg-proactive-probMax', 5 / 288),
       chatId: _optInt('cfg-proactive-chatId'),
       lineUserId: document.getElementById('cfg-proactive-lineUserId').value.trim() || null,
+    },
+    relationship: {
+      startMode: (document.getElementById('cfg-relationship-startMode') || {}).value || 'just_met',
+      pacing: (document.getElementById('cfg-relationship-pacing') || {}).value || 'balanced',
+      conflictSensitivity: (document.getElementById('cfg-relationship-conflictSensitivity') || {}).value || 'realistic',
+    },
+    life: {
+      busyMode: document.getElementById('cfg-life-busyMode')?.checked !== false,
+      humanImperfection: document.getElementById('cfg-life-humanImperfection')?.checked !== false,
     },
     selfie: {
       enabled: document.getElementById('cfg-selfie-enabled').checked,
@@ -4338,6 +4507,48 @@ async function saveAppSettings() {
   </div>
 </div>
 
+<div id="getting-started-modal" class="hidden fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+  <div class="w-full max-w-lg bg-surface-900 border border-surface-700/60 rounded-2xl shadow-2xl">
+    <div class="p-8">
+      <div class="mb-1 flex items-baseline justify-between">
+        <span class="text-[.6875rem] text-emerald-400 uppercase tracking-widest">Setup complete</span>
+        <button onclick="closeGettingStartedModal()" class="text-gray-500 hover:text-white text-sm" title="Close">✕</button>
+      </div>
+      <h2 class="text-2xl font-bold text-white tracking-tight mb-1 mt-2">พร้อมเริ่มคุยกันแล้ว 🎉</h2>
+      <p class="text-sm text-gray-400 mb-6">เลือกช่องทางที่ต้องการเริ่มคุยได้เลย หรือเชื่อมต่อภายหลังได้ตลอด</p>
+
+      <div class="space-y-3">
+        <button type="button" onclick="chooseGettingStartedChannel('web')"
+          class="w-full text-left px-4 py-3.5 rounded-xl border border-brand-500/60 bg-brand-500/15 hover:bg-brand-500/25 transition flex items-center justify-between">
+          <div>
+            <div class="text-sm font-semibold text-white">💬 เริ่มคุยบนเว็บเลย</div>
+            <div class="text-xs text-gray-400 mt-0.5">เปิดห้องแชททันทีพร้อมคำทักทายแรก</div>
+          </div>
+          <span class="text-brand-300 text-sm">→</span>
+        </button>
+
+        <button type="button" onclick="chooseGettingStartedChannel('line')"
+          class="w-full text-left px-4 py-3.5 rounded-xl border border-surface-700/60 bg-surface-800/40 hover:border-emerald-500/60 hover:bg-emerald-500/10 transition flex items-center justify-between">
+          <div>
+            <div class="text-sm font-semibold text-white">💚 เชื่อมต่อ LINE</div>
+            <div class="text-xs text-gray-400 mt-0.5">คุยผ่าน LINE Official Account พร้อม Webhook และ Quick Reply</div>
+          </div>
+          <span class="text-gray-400 text-sm">→</span>
+        </button>
+
+        <button type="button" onclick="chooseGettingStartedChannel('telegram')"
+          class="w-full text-left px-4 py-3.5 rounded-xl border border-surface-700/60 bg-surface-800/40 hover:border-sky-500/60 hover:bg-sky-500/10 transition flex items-center justify-between">
+          <div>
+            <div class="text-sm font-semibold text-white">✈️ เชื่อมต่อ Telegram</div>
+            <div class="text-xs text-gray-400 mt-0.5">วาง Bot Token จาก @BotFather เพื่อเริ่มคุยบน Telegram</div>
+          </div>
+          <span class="text-gray-400 text-sm">→</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="connect-tg-modal" class="hidden fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
   <div class="w-full max-w-lg bg-surface-900 border border-surface-700/60 rounded-2xl shadow-2xl">
     <div class="p-8">
@@ -4388,6 +4599,11 @@ document.addEventListener('keydown', (e) => {
   if (wiz && !wiz.classList.contains('hidden')) {
     // Only allow ESC when the ✕ is visible (i.e. re-edit, not first-time).
     if (wizClose && !wizClose.classList.contains('hidden')) closeSetupWizard();
+    return;
+  }
+  const gs = document.getElementById('getting-started-modal');
+  if (gs && !gs.classList.contains('hidden')) {
+    closeGettingStartedModal();
     return;
   }
   const tg = document.getElementById('connect-tg-modal');

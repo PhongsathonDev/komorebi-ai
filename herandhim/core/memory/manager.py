@@ -40,9 +40,17 @@ are returned (full-dump mode, used by compaction).
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import re
+import tempfile
+import threading
 
+from ..emotion_state import EmotionalState
+from ..reflex import ReflexStore
 from ..retrieval.retriever import HybridRetriever
+from .conflict import ConflictStore
 from .emotional_graph import EmotionalGraph, RelationshipStore
 from .milestones import MilestoneManager
 from .storage import MemoryStorage
@@ -108,8 +116,17 @@ class MemoryManager:
 
         self.emotional_graph = EmotionalGraph(_affect_dir)
         self.relationship = RelationshipStore(_affect_dir)
+        self.emotion_state = EmotionalState(_affect_dir)
+        self.conflict = ConflictStore(_rel_dir)
+        self.reflex = ReflexStore(_affect_dir)
         self.timeline = TemporalMemoryIndex(_memory_dir)
         self.milestones = MilestoneManager(_rel_dir)
+
+        # Companion self-facts (things the companion revealed/improvised about
+        # themselves so they never contradict their own past statements).
+        self._companion_facts_path = _os.path.join(_memory_dir, "companion_facts.json")
+        self._companion_facts_lock = threading.Lock()
+        self._companion_facts: dict[str, str] = self._load_companion_facts()
 
     # ── Merged memories (local + global) ─────────────────────────────────────
 
@@ -303,6 +320,174 @@ class MemoryManager:
     def write_index(self, content: str) -> str:
         """Write the INDEX.md curated system info file."""
         return self.storage.write_index(content)
+
+    # ── Companion self-facts (3.1) ───────────────────────────────────────────
+
+    def _load_companion_facts(self) -> dict[str, str]:
+        if not os.path.isfile(self._companion_facts_path):
+            return {}
+        try:
+            with open(self._companion_facts_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items() if str(k).strip() and str(v).strip()}
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            logger.warning("[MemoryManager] Failed to load companion_facts.json: %s", exc)
+        return {}
+
+    def _save_companion_facts_unlocked(self) -> None:
+        parent = os.path.dirname(self._companion_facts_path) or "."
+        os.makedirs(parent, exist_ok=True)
+        tmp_path: str | None = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix=".cf_", suffix=".tmp", dir=parent)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self._companion_facts, f, ensure_ascii=False, indent=2)
+                f.flush()
+            os.replace(tmp_path, self._companion_facts_path)
+            tmp_path = None
+        except OSError as exc:
+            logger.warning("[MemoryManager] Failed to save companion_facts.json: %s", exc)
+            if tmp_path and os.path.isfile(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    def remember_companion_fact(self, key: str, value: str) -> str:
+        """Persist a self-fact about the companion (overwrites on same key)."""
+        k = (key or "").strip()
+        v = (value or "").strip()
+        if not k:
+            raise ValueError("Key is required for companion fact storage.")
+        with self._companion_facts_lock:
+            self._companion_facts[k] = v
+            self._save_companion_facts_unlocked()
+        return f"Companion fact stored: [{k}] = {v}"
+
+    def get_companion_fact(self, key: str) -> str | None:
+        """Return a companion self-fact by key, or None."""
+        with self._companion_facts_lock:
+            return self._companion_facts.get(key)
+
+    def list_companion_facts(self) -> dict[str, str]:
+        """Return a copy of all stored companion self-facts."""
+        with self._companion_facts_lock:
+            return dict(self._companion_facts)
+
+    def forget_companion_fact(self, key: str) -> bool:
+        """Delete a companion self-fact by key. Returns True if removed."""
+        with self._companion_facts_lock:
+            if key not in self._companion_facts:
+                return False
+            del self._companion_facts[key]
+            self._save_companion_facts_unlocked()
+            return True
+
+    # ── Ambient Snippet Recall & Full Read (3.2) ─────────────────────────────
+
+    @staticmethod
+    def _char_ngrams(text: str, n: int = 3) -> set[str]:
+        cleaned = re.sub(r"\s+", "", (text or "").lower())
+        if len(cleaned) < n:
+            return {cleaned} if cleaned else set()
+        return {cleaned[i : i + n] for i in range(len(cleaned) - n + 1)}
+
+    def ambient_recall(
+        self,
+        query: str,
+        *,
+        top_k: int = 4,
+        snippet_chars: int = 120,
+    ) -> list[dict[str, object]]:
+        """Retrieve short memory snippets (user + companion facts) for *query*."""
+        q = (query or "").strip()
+        if not q or top_k <= 0:
+            return []
+
+        candidates: list[dict[str, str]] = []
+        for k, v in self._merged_memories().items():
+            candidates.append({"id": k, "scope": "user", "value": str(v)})
+        for k, v in self.list_companion_facts().items():
+            candidates.append({"id": f"companion_fact:{k}", "scope": "companion", "value": str(v)})
+
+        if not candidates:
+            return []
+
+        corpus = [
+            {"source": c["id"], "scope": c["scope"], "value": c["value"], "content": f"{c['id']}: {c['value']}"}
+            for c in candidates
+        ]
+
+        scored: dict[str, tuple[float, dict[str, str]]] = {}
+        try:
+            retriever = HybridRetriever(
+                provider=None,
+                use_sparse=True,
+                use_dense=False,
+                use_reranker=False,
+            )
+            retriever.fit(corpus)
+            for h in retriever.retrieve(q, top_k=top_k * 2):
+                scored[h["source"]] = (float(h.get("score", 1.0)), h)
+        except Exception:
+            pass
+
+        # Thai-friendly substring / character trigram fallback for unspaced text
+        q_grams = self._char_ngrams(q, n=3)
+        q_words = [w for w in re.findall(r"\w+", q.lower()) if len(w) >= 2]
+        for item in corpus:
+            cid = item["source"]
+            text_lower = item["content"].lower()
+            bonus = 0.0
+            for w in q_words:
+                if len(w) >= 3 and w in text_lower:
+                    bonus += 0.3
+            if q_grams:
+                c_grams = self._char_ngrams(item["value"] + " " + cid, n=3)
+                overlap = len(q_grams & c_grams)
+                if overlap >= 2:
+                    bonus += overlap / max(len(q_grams), 1)
+            if bonus > 0:
+                prev_score = scored[cid][0] if cid in scored else 0.0
+                scored[cid] = (prev_score + bonus, item)
+
+        if not scored:
+            return []
+
+        ranked = sorted(scored.values(), key=lambda x: x[0], reverse=True)[:top_k]
+        results: list[dict[str, object]] = []
+        for _, item in ranked:
+            val = item["value"]
+            truncated = len(val) > snippet_chars
+            snippet = (val[: snippet_chars - 1].rstrip() + "…") if truncated else val
+            results.append({
+                "id": item["source"],
+                "scope": item["scope"],
+                "snippet": snippet,
+                "truncated": truncated,
+            })
+        return results
+
+    def read_full_memory(self, key: str) -> str:
+        """Return the full untruncated memory value for *key* (user or companion)."""
+        k = (key or "").strip()
+        if not k:
+            return "Memory key is required."
+        if k.startswith("companion_fact:"):
+            sub = k[len("companion_fact:"):]
+            val = self.get_companion_fact(sub)
+            if val is not None:
+                return f"[{k}]: {val}"
+            return f"Memory key not found: {key}"
+
+        all_mem = self._merged_memories()
+        if k in all_mem:
+            return f"[{k}]: {all_mem[k]}"
+        comp_val = self.get_companion_fact(k)
+        if comp_val is not None:
+            return f"[companion_fact:{k}]: {comp_val}"
+        return f"Memory key not found: {key}"
 
     # ── Helpers used by compaction ───────────────────────────────────────────
 

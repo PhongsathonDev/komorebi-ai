@@ -52,6 +52,7 @@ class MilestoneManager:
     def _load(self) -> None:
         defaults: dict[str, Any] = {
             "first_chat_date": None,
+            "dating_anniversary": None,
             "total_memory_entries": 0,
             "total_proactive_messages": 0,
             "triggered_milestones": [],
@@ -104,6 +105,16 @@ class MilestoneManager:
             return
         self._data["first_chat_date"] = force_date or date.today().isoformat()
         self._save()
+
+    def set_dating_anniversary(self, anniversary_date: str | None = None) -> str:
+        """Record the date the relationship officially became dating (once)."""
+        if not self._data.get("dating_anniversary"):
+            self._data["dating_anniversary"] = anniversary_date or date.today().isoformat()
+            self._data.setdefault("triggered_milestones", [])
+            if "official_dating" not in self._data["triggered_milestones"]:
+                self._data["triggered_milestones"].append("official_dating")
+            self._save()
+        return str(self._data["dating_anniversary"])
 
     def set_deep_emotion_detected(self) -> None:
         """Mark that the user has shared deep emotions for the first time."""
@@ -194,12 +205,28 @@ class MilestoneManager:
         Returns (True, "description") or (False, "").
         """
         from .. import lang as _lang
+        is_cn = _lang.is_chinese()
+        is_th = _lang.is_thai()
+
+        # Check official dating anniversary first (independent of first_chat_date)
+        anniv_raw = self._data.get("dating_anniversary")
+        if anniv_raw:
+            try:
+                anniv_d = datetime.strptime(anniv_raw, "%Y-%m-%d").date()
+                anniv_days = (date.today() - anniv_d).days
+                if anniv_days in (30, 100, 365, 730, 1095) or (anniv_days > 365 and anniv_days % 365 == 0):
+                    if anniv_days == 30:
+                        return True, ("คบกันครบ 1 เดือน" if is_th else ("在一起1个月" if is_cn else "1-month dating anniversary"))
+                    if anniv_days == 100:
+                        return True, ("คบกันครบ 100 วัน" if is_th else ("在一起100天" if is_cn else "100-day dating anniversary"))
+                    years = max(1, anniv_days // 365)
+                    return True, (f"ครบรอบเป็นแฟน {years} ปี" if is_th else (f"恋爱{years}周年" if is_cn else f"{years}-year dating anniversary"))
+            except (ValueError, TypeError):
+                pass
+
         days = self._days_since_first()
         if days is None:
             return False, ""
-
-        is_cn = _lang.is_chinese()
-        is_th = _lang.is_thai()
         if days in (1, 7, 30, 100, 365, 730, 1095):
             if is_cn:
                 labels = {1: "认识1天", 7: "认识1周", 30: "认识1个月",
@@ -235,6 +262,22 @@ class MilestoneManager:
         days = self._days_since_first()
         is_cn = _lang.is_chinese()
         is_th = _lang.is_thai()
+
+        # Check official dating anniversary first
+        anniv_raw = self._data.get("dating_anniversary")
+        if anniv_raw:
+            try:
+                anniv_d = datetime.strptime(anniv_raw, "%Y-%m-%d").date()
+                anniv_days = (date.today() - anniv_d).days
+                if anniv_days in (30, 100, 365, 730, 1095) or (anniv_days > 365 and anniv_days % 365 == 0):
+                    if anniv_days == 30:
+                        return True, ("คบกันครบ 1 เดือน" if is_th else ("在一起1个月" if is_cn else "1-month dating anniversary"))
+                    if anniv_days == 100:
+                        return True, ("คบกันครบ 100 วัน" if is_th else ("在一起100天" if is_cn else "100-day dating anniversary"))
+                    years = max(1, anniv_days // 365)
+                    return True, (f"ครบรอบเป็นแฟน {years} ปี" if is_th else (f"恋爱{years}周年" if is_cn else f"{years}-year dating anniversary"))
+            except (ValueError, TypeError):
+                pass
         if days is None:
             if is_cn:
                 return "正在认识中..."

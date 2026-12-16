@@ -121,20 +121,45 @@ def _pick_current(activities: list[tuple[int, str]], now_minutes: int) -> tuple[
 def build_scene(now: datetime | None = None) -> Scene:
     """Read today's plan and return a Scene describing the current moment."""
     now = now or datetime.now()
-    path = _plan_path()
-    if not os.path.isfile(path):
-        logger.debug("[scene_builder] no plan at %s — returning empty scene", path)
-        return Scene()
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            text = f.read()
-    except OSError as exc:
-        logger.warning("[scene_builder] failed to read plan: %s", exc)
-        return Scene()
 
-    header, activities = _parse_plan(text)
-    time_str, activity = _pick_current(activities, now.hour * 60 + now.minute)
-    weather = header.get("天气", "")
+    time_str = ""
+    activity = ""
+    mood = ""
+    weather = ""
+    holiday = ""
+
+    try:
+        from .. import life_sim
+        if life_sim.plan_json_path().is_file():
+            st = life_sim.get_current_activity(now)
+            if st.get("has_plan"):
+                time_str = str(st.get("start") or st.get("time") or "")
+                act = str(st.get("activity") or "").strip()
+                loc = str(st.get("location") or "").strip()
+                activity = f"{act} ({loc})" if act and loc else act
+                mood = str(st.get("mood") or "")
+                weather = str(st.get("weather") or "")
+                holiday = str(st.get("holiday") or "")
+    except Exception as exc:
+        logger.debug("[scene_builder] structured plan lookup skipped: %s", exc)
+
+    if not activity:
+        path = _plan_path()
+        if not os.path.isfile(path):
+            logger.debug("[scene_builder] no plan at %s — returning empty scene", path)
+            return Scene()
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+        except OSError as exc:
+            logger.warning("[scene_builder] failed to read plan: %s", exc)
+            return Scene()
+
+        header, activities = _parse_plan(text)
+        time_str, activity = _pick_current(activities, now.hour * 60 + now.minute)
+        weather = header.get("天气", "")
+        mood = header.get("精神状态") or header.get("心情") or ""
+        holiday = header.get("节日", "")
 
     # Daily, weather-coupled, persona-appropriate outfit. Deterministic by date,
     # so the selfie and what she says in chat agree. Best-effort — never break
@@ -145,7 +170,7 @@ def build_scene(now: datetime | None = None) -> Scene:
         lang = config.get_str("agent", "language", default="en") or "en"
         outfit = wardrobe.outfit_today(
             now, weather, lang, activity=activity,
-            holiday=header.get("节日", ""),
+            holiday=holiday,
         )
     except Exception as exc:
         logger.debug("[scene_builder] outfit skipped: %s", exc)
@@ -153,8 +178,8 @@ def build_scene(now: datetime | None = None) -> Scene:
     return Scene(
         time=time_str,
         activity=activity,
-        mood=header.get("精神状态") or header.get("心情") or "",
+        mood=mood,
         weather=weather,
-        holiday=header.get("节日", ""),
+        holiday=holiday,
         outfit=outfit,
     )

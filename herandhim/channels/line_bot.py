@@ -32,7 +32,16 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from .. import config
-from ..core.humanize import humanize_gap, reply_delay, split_burst
+from ..core.humanize import (
+    balance_line_bubbles,
+    estimate_typing_seconds,
+    humanize_gap,
+    line_loading_seconds,
+    maybe_add_typo_correction,
+    pick_line_sticker,
+    reply_delay,
+    split_burst,
+)
 
 if TYPE_CHECKING:
     from ..session_manager import SessionManager
@@ -44,6 +53,7 @@ LINE_DATA_API_BASE = "https://api-data.line.me/v2/bot"
 LINE_MAX_TEXT_LEN = 5000
 LINE_MAX_MESSAGES_PER_CALL = 5
 DEFAULT_IMAGE_DEBOUNCE_SEC = 2.5
+DEFAULT_TEXT_DEBOUNCE_SEC = 1.8
 
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _LEAKED_TOOL_RE = re.compile(
@@ -335,6 +345,8 @@ class LineBot:
         public_base_url: str = "",
         monthly_push_cap: int | None = None,
         image_debounce_sec: float | None = None,
+        text_debounce_sec: float = 0.0,
+        burst_mode: str | None = None,
         http_client: httpx.AsyncClient | None = None,
         quota: LinePushQuota | None = None,
         media_store: LineMediaStore | None = None,
@@ -350,7 +362,11 @@ class LineBot:
             raw_debounce = config.get("channels", "line", "imageDebounceSec", default=DEFAULT_IMAGE_DEBOUNCE_SEC)
             image_debounce_sec = DEFAULT_IMAGE_DEBOUNCE_SEC if raw_debounce is None else float(raw_debounce)
         self._image_debounce_sec = max(0.0, float(image_debounce_sec))
+        self._text_debounce_sec = max(0.0, float(text_debounce_sec or 0.0))
+        resolved_mode = (burst_mode or config.line_burst_mode() or "economy").strip().lower()
+        self._burst_mode = resolved_mode if resolved_mode in ("economy", "realistic") else "economy"
         self._pending_images: dict[str, dict[str, Any]] = {}
+        self._pending_texts: dict[str, dict[str, Any]] = {}
         self._http_client = http_client
         self._owns_client = http_client is None
         self.quota = quota or LinePushQuota(monthly_cap=monthly_push_cap)
@@ -638,6 +654,52 @@ class LineBot:
                 await self.push_messages(target_id, rest[i:i + LINE_MAX_MESSAGES_PER_CALL])
         return sent
 
+    def _build_welcome_message(self, agent: Any) -> dict[str, Any]:
+        """Build an opening greeting + LINE quickReply starter chips."""
+        from ..core.first_meet import (
+            build_first_greeting,
+            build_line_quick_reply,
+            build_starter_chips,
+        )
+
+        is_th = _is_thai()
+        greeting = ""
+        starters: list[str] = []
+        stage = "just_met"
+
+        gen_fn = getattr(agent, "generate_first_greeting", None)
+        if callable(gen_fn):
+            try:
+                res = gen_fn()
+                if isinstance(res, dict) and res.get("greeting"):
+                    greeting = str(res["greeting"])
+                    starters = list(res.get("starters") or [])
+                    stage = str(res.get("stage") or "just_met")
+            except Exception:
+                pass
+
+        if not greeting:
+            try:
+                stage = agent.memory.relationship.get_stage()
+            except Exception:
+                stage = "just_met"
+            if not isinstance(stage, str):
+                stage = "just_met"
+            greeting = build_first_greeting(
+                stage=stage,
+                bot_name=config.get_str("companion", "companionName", default=""),
+                user_name=config.get_str("companion", "userName", default=""),
+                is_thai=is_th,
+                bot_hour=datetime.now().hour,
+            )
+            starters = build_starter_chips(stage, is_thai=is_th)
+
+        msg_obj: dict[str, Any] = {"type": "text", "text": greeting[:LINE_MAX_TEXT_LEN]}
+        qr = build_line_quick_reply(starters)
+        if qr.get("items"):
+            msg_obj["quickReply"] = qr
+        return msg_obj
+
     async def _handle_follow(self, event: dict[str, Any]) -> None:
         target_id, user_id = self._extract_source_ids(event)
         reply_token = event.get("replyToken")
@@ -647,13 +709,10 @@ class LineBot:
         if user_id:
             self._maybe_save_user_id(user_id)
         sid = self._session_id(target_id or user_id)
-        self._sm.get_or_create(sid)
-        welcome = (
-            "สวัสดี~ ดีใจที่ได้มาคุยกันใน LINE นะ ทักมาคุยได้ตลอดเลย"
-            if _is_thai()
-            else "Hi! So happy to chat with you on LINE now. Message me anytime~"
-        )
-        await self._send_reply_or_push(target_id or user_id, reply_token, [{"type": "text", "text": welcome}])
+        agent = self._sm.get_or_create(sid)
+        loop = asyncio.get_running_loop()
+        msg_obj = await loop.run_in_executor(None, self._build_welcome_message, agent)
+        await self._send_reply_or_push(target_id or user_id, reply_token, [msg_obj])
 
     async def _handle_command(
         self, command_text: str, sid: str, target_id: str, reply_token: str | None,
@@ -662,24 +721,16 @@ class LineBot:
         cmd, _, arg = command_text.partition(" ")
         cmd = cmd.lower()
         if cmd == "/start":
-            self._sm.get_or_create(sid)
-            msg = (
-                "สวัสดี~ ส่งข้อความ รูปภาพ ข้อความเสียง หรือสติกเกอร์มาคุยกันได้เลยนะ\n\n"
-                "คำสั่งที่ใช้ได้:\n"
-                "  /status — ดูสถานะแชทและโควต้า LINE Push\n"
-                "  /reset หรือ /clear — ล้างประวัติแชทเริ่มคุยใหม่ (ความทรงจำยังอยู่)\n"
-                "  /compact [คำแนะนำ] — สรุปย่อประวัติแชท\n"
-                "  /clear_files — ลบไฟล์ที่ดาวน์โหลดไว้"
+            agent = self._sm.get_or_create(sid)
+            loop = asyncio.get_running_loop()
+            welcome_obj = await loop.run_in_executor(None, self._build_welcome_message, agent)
+            help_footer = (
+                "\n\n(คำสั่ง: /status · /reset · /compact · /clear_files)"
                 if _is_thai()
-                else
-                "👋 Hi! Send me messages, photos, voice notes, or stickers.\n\n"
-                "Commands:\n"
-                "  /status       — show session & LINE push quota\n"
-                "  /reset        — start fresh (keeps memory & persona)\n"
-                "  /compact      — compact conversation history\n"
-                "  /clear_files  — delete downloaded files"
+                else "\n\n(Commands: /status · /reset · /compact · /clear_files)"
             )
-            await self._send_reply_or_push(target_id, reply_token, [{"type": "text", "text": msg}])
+            welcome_obj["text"] = (welcome_obj["text"] + help_footer)[:LINE_MAX_TEXT_LEN]
+            await self._send_reply_or_push(target_id, reply_token, [welcome_obj])
             return True
 
         if cmd in ("/reset", "/clear"):
@@ -762,6 +813,8 @@ class LineBot:
             desc = await loop.run_in_executor(None, _describe)
             if not desc:
                 return
+            if isinstance(image_part.get("image_url"), dict):
+                image_part["image_url"]["summary"] = desc
             stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
             agent.memory.remember(
                 f"Photo they sent me on {stamp[:10]}: {desc}",
@@ -908,6 +961,16 @@ class LineBot:
             task.cancel()
         return list(buf.get("images") or []), buf.get("reply_token")
 
+    def _pop_pending_texts(self, target_id: str) -> tuple[list[str], str | None]:
+        """Pop any debounced inbound text bubbles for *target_id* and cancel their timer."""
+        buf = self._pending_texts.pop(target_id, None)
+        if not buf:
+            return [], None
+        task = buf.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+        return list(buf.get("texts") or []), buf.get("reply_token")
+
     async def _delayed_image_flush(self, target_id: str) -> None:
         """Flush buffered images after the debounce window if no caption arrived."""
         try:
@@ -918,13 +981,35 @@ class LineBot:
         buf = self._pending_images.pop(target_id, None)
         if not buf:
             return
+        buffered_texts, text_rt = self._pop_pending_texts(target_id)
         await self._process_turn(
             target_id=target_id,
             user_id=buf.get("user_id", ""),
             source_type=buf.get("source_type", "user"),
-            reply_token=buf.get("reply_token"),
-            user_text="",
+            reply_token=buf.get("reply_token") or text_rt,
+            user_text="\n".join(buffered_texts),
             image_parts=list(buf.get("images") or []),
+            has_voice=False,
+        )
+
+    async def _delayed_text_flush(self, target_id: str) -> None:
+        """Flush coalesced multi-bubble inbound text after the debounce window."""
+        try:
+            await asyncio.sleep(self._text_debounce_sec)
+        except asyncio.CancelledError:
+            return
+
+        buf = self._pending_texts.pop(target_id, None)
+        if not buf:
+            return
+        buffered_imgs, img_rt = self._pop_pending_images(target_id)
+        await self._process_turn(
+            target_id=target_id,
+            user_id=buf.get("user_id", ""),
+            source_type=buf.get("source_type", "user"),
+            reply_token=buf.get("reply_token") or img_rt,
+            user_text="\n".join(buf.get("texts") or []),
+            image_parts=buffered_imgs,
             has_voice=False,
         )
 
@@ -1007,12 +1092,39 @@ class LineBot:
         sid = self._session_id(target_id)
         if msg_type == "text" and user_text.startswith("/"):
             self._pop_pending_images(target_id)
+            self._pop_pending_texts(target_id)
             if await self._handle_command(user_text, sid, target_id, reply_token):
                 return
 
+        if msg_type == "text" and self._text_debounce_sec > 0:
+            buf = self._pending_texts.get(target_id)
+            if buf is None:
+                buf = {
+                    "texts": [],
+                    "reply_token": reply_token,
+                    "user_id": user_id,
+                    "source_type": source_type,
+                    "task": None,
+                }
+                self._pending_texts[target_id] = buf
+            prev_task = buf.get("task")
+            if prev_task is not None and not prev_task.done():
+                prev_task.cancel()
+            buf["texts"].append(user_text)
+            if reply_token:
+                buf["reply_token"] = reply_token
+            buf["user_id"] = user_id or buf.get("user_id", "")
+            buf["source_type"] = source_type
+            buf["task"] = asyncio.create_task(self._delayed_text_flush(target_id))
+            return
+
+        buffered_texts, text_rt = self._pop_pending_texts(target_id)
+        if buffered_texts:
+            user_text = "\n".join(buffered_texts + ([user_text] if user_text else []))
+
         buffered_imgs, buffered_rt = self._pop_pending_images(target_id)
         combined_images = buffered_imgs + image_parts
-        effective_reply_token = reply_token or buffered_rt
+        effective_reply_token = reply_token or text_rt or buffered_rt
 
         await self._process_turn(
             target_id=target_id,
@@ -1081,7 +1193,9 @@ class LineBot:
         reply_in_kind = has_voice and self._line_reply_in_kind_mode() != "false"
 
         if source_type == "user" and user_id:
-            asyncio.create_task(self.show_loading_animation(user_id))
+            asyncio.create_task(
+                self.show_loading_animation(user_id, seconds=line_loading_seconds(len(user_text)))
+            )
 
         try:
             async with self._sm.acquire(sid):
@@ -1102,24 +1216,108 @@ class LineBot:
         if not cleaned:
             return
 
+        raw_pace = getattr(getattr(agent, "_last_influence_hints", None), "typing_pace_multiplier", 1.0)
+        pace_mult = float(raw_pace) if isinstance(raw_pace, (int, float)) else 1.0
+        life_status = getattr(agent, "_last_life_status", None)
+        if not isinstance(life_status, dict):
+            life_status = {}
+        availability = str(life_status.get("availability") or "free")
+        busy_mode_active = bool(getattr(agent, "_last_busy_mode_active", False))
+
         if is_companion:
             try:
-                await asyncio.sleep(min(reply_delay(reply), 5.0))
+                await asyncio.sleep(
+                    min(reply_delay(reply, pace_multiplier=pace_mult, availability=availability), 6.0)
+                )
             except Exception:
                 pass
+
+        if is_companion and busy_mode_active and availability in ("busy", "commuting", "sleeping"):
+            try:
+                from ..core import life_sim as _life_sim
+                _life_sim.enqueue_delayed_callback(
+                    session_id=sid,
+                    channel="line",
+                    target_id=target_id,
+                    topic_summary=user_text or "earlier chat",
+                    next_free_hhmm=str(life_status.get("next_free_time") or ""),
+                )
+            except Exception:
+                logger.debug("[LINE] Failed to enqueue delayed callback", exc_info=True)
 
         if reply_in_kind and await self._maybe_send_voice_reply(target_id, cleaned, reply_token):
             return
 
+        skip_imperfection = False
+        if is_companion:
+            try:
+                from ..core import safety as _safety
+                if _safety.detect_crisis(user_text) or getattr(agent, "_last_user_high_distress", False):
+                    skip_imperfection = True
+                elif hasattr(agent, "memory") and hasattr(agent.memory, "conflict"):
+                    if agent.memory.conflict.is_active(sensitivity=config.conflict_sensitivity()):
+                        skip_imperfection = True
+            except Exception:
+                pass
+
         if is_companion:
             parts = [p[:LINE_MAX_TEXT_LEN] for p in split_burst(cleaned) if p.strip()]
+            if self._burst_mode == "economy":
+                parts = balance_line_bubbles(parts, max_bubbles=3)
+            parts = maybe_add_typo_correction(
+                parts,
+                enabled=config.human_imperfection_enabled() and not skip_imperfection,
+                is_thai=_is_thai(),
+            )
         else:
             parts = _split_message(cleaned, limit=LINE_MAX_TEXT_LEN)
 
         if not parts:
             return
 
-        msg_objs = [{"type": "text", "text": p} for p in parts]
+        msg_objs: list[dict[str, Any]] = [{"type": "text", "text": p} for p in parts]
+        if is_companion and len(msg_objs) < LINE_MAX_MESSAGES_PER_CALL:
+            dom_emo = ""
+            try:
+                if hasattr(agent, "memory") and hasattr(agent.memory, "emotion_state"):
+                    dom_emo = agent.memory.emotion_state.dominant_emotion()[0]
+            except Exception:
+                pass
+            sticker = pick_line_sticker(
+                cleaned,
+                emotion=dom_emo,
+                enabled=config.line_send_stickers() and not skip_imperfection,
+            )
+            if sticker:
+                msg_objs.append(sticker)
+
+        if (
+            is_companion
+            and self._burst_mode == "realistic"
+            and len(msg_objs) > 1
+            and self.quota.can_push(len(msg_objs) - 1)
+        ):
+            sent_first = await self._send_reply_or_push(target_id, reply_token, [msg_objs[0]])
+            if sent_first:
+                for nxt in msg_objs[1:]:
+                    nxt_len = len(str(nxt.get("text") or "")) if nxt.get("type") == "text" else 12
+                    if source_type == "user" and user_id:
+                        asyncio.create_task(
+                            self.show_loading_animation(
+                                user_id, seconds=line_loading_seconds(nxt_len),
+                            )
+                        )
+                    await asyncio.sleep(
+                        estimate_typing_seconds(str(nxt.get("text") or "ok"), pace_multiplier=pace_mult)
+                    )
+                    await self.push_messages(target_id, [nxt])
+            return
+
+        if is_companion and len(msg_objs) > 4:
+            text_parts = [m["text"] for m in msg_objs if m.get("type") == "text"]
+            sticker_msgs = [m for m in msg_objs if m.get("type") == "sticker"]
+            text_parts = balance_line_bubbles(text_parts, max_bubbles=3)
+            msg_objs = [{"type": "text", "text": p} for p in text_parts] + sticker_msgs[:1]
         await self._send_reply_or_push(target_id, reply_token, msg_objs)
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
@@ -1135,6 +1333,11 @@ class LineBot:
             if task is not None and not task.done():
                 task.cancel()
         self._pending_images.clear()
+        for buf in self._pending_texts.values():
+            task = buf.get("task")
+            if task is not None and not task.done():
+                task.cancel()
+        self._pending_texts.clear()
         if self._owns_client and self._http_client is not None:
             try:
                 await self._http_client.aclose()
@@ -1177,4 +1380,6 @@ def create_line_bot(session_manager: "SessionManager") -> LineBot:
         allowed_users=[str(u) for u in allowed_users] if allowed_users else None,
         public_base_url=public_base_url,
         monthly_push_cap=monthly_cap,
+        text_debounce_sec=config.line_text_debounce_sec(),
+        burst_mode=config.line_burst_mode(),
     )

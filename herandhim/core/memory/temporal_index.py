@@ -23,6 +23,8 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 
+from ..jsonl_utils import append_jsonl, read_jsonl, rewrite_jsonl_atomic
+
 logger = logging.getLogger(__name__)
 
 # ── Pruning thresholds ────────────────────────────────────────────────────────
@@ -79,99 +81,38 @@ class TemporalMemoryIndex:
     # ── Persistence ───────────────────────────────────────────────────────────
 
     def _load(self) -> None:
-        """Legacy full load (kept for backward compatibility).
-
-        New code prefers _load_recent() which is O(n) on file size but
-        only retains the tail.
-        """
-        if not os.path.isfile(self._path):
-            self._events = []
-            return
-        events: list[TimelineEvent] = []
-        try:
-            with open(self._path, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if line:
-                        try:
-                            events.append(TimelineEvent.from_dict(json.loads(line)))
-                        except (json.JSONDecodeError, ValueError):
-                            continue
-        except OSError:
-            pass
-        self._events = events
+        """Legacy full load (kept for backward compatibility)."""
+        self._events = [
+            TimelineEvent.from_dict(d)
+            for d in read_jsonl(self._path, skip_corrupt=True)
+        ]
 
     def _load_recent(self, max_events: int = MAX_MEMORY_EVENTS) -> None:
         """Load only the most recent *max_events* from file into memory."""
-        if not os.path.isfile(self._path):
-            self._events = []
-            return
-        # Read all lines, keep only the last max_events
-        lines: list[str] = []
-        try:
-            with open(self._path, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if line:
-                        lines.append(line)
-        except OSError:
-            self._events = []
-            return
-        recent_lines = lines[-max_events:] if len(lines) > max_events else lines
-        self._events = []
-        for line in recent_lines:
-            try:
-                self._events.append(TimelineEvent.from_dict(json.loads(line)))
-            except (json.JSONDecodeError, ValueError):
-                continue
+        raw_events = read_jsonl(self._path, skip_corrupt=True, max_items=max_events)
+        self._events = [TimelineEvent.from_dict(d) for d in raw_events]
 
     def _atomic_append(self, event: TimelineEvent) -> None:
         """Atomically append one event."""
-        os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
-        try:
-            with open(self._path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
-        except OSError as exc:
-            logger.warning("Failed to write timeline event: %s", exc)
+        if not append_jsonl(self._path, event.to_dict()):
+            logger.warning("Failed to write timeline event to %s", self._path)
 
     def _prune_file(self, max_events: int = MAX_FILE_EVENTS) -> None:
         """Trim the JSONL file to at most *max_events* lines (keeps the newest)."""
         if not os.path.isfile(self._path):
             return
-        lines: list[str] = []
-        try:
-            with open(self._path, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-        except OSError:
+        events = read_jsonl(self._path, skip_corrupt=True)
+        if len(events) <= max_events:
             return
-        if len(lines) <= max_events:
-            return
-        # Atomic rewrite with only the last max_events lines
-        tmp_path = self._path + ".tmp"
-        try:
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                f.writelines(lines[-max_events:])
-            os.replace(tmp_path, self._path)
+        trimmed = events[-max_events:]
+        if rewrite_jsonl_atomic(self._path, trimmed):
             logger.info("[TemporalIndex] Pruned to %d events.", max_events)
-            # Reload memory to stay in sync
-            self._load_recent(max_events=MAX_MEMORY_EVENTS)
-        except OSError as exc:
-            logger.warning("Failed to prune timeline file: %s", exc)
-            try:
-                if os.path.isfile(tmp_path):
-                    os.remove(tmp_path)
-            except OSError:
-                pass
+            self._events = [TimelineEvent.from_dict(d) for d in trimmed[-MAX_MEMORY_EVENTS:]]
 
     # ── File-level query helpers ──────────────────────────────────────────────
 
     def _search_file(self, query: str, time_range: tuple[str, str] | None = None) -> list[TimelineEvent]:
-        """Search timeline events directly from file (no memory dependency).
-
-        Used for correctness when memory only holds a subset.  Falls back
-        to the in-memory search if the file covers all events within the
-        query range (which it usually will after pruning).
-        """
+        """Search timeline events directly from file (no memory dependency)."""
         if not os.path.isfile(self._path):
             return []
 
@@ -179,27 +120,18 @@ class TemporalMemoryIndex:
         tokens = set(re.findall(r"\w+", q_lower))
         results: list[TimelineEvent] = []
 
-        try:
-            with open(self._path, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        ev = TimelineEvent.from_dict(json.loads(line))
-                    except (json.JSONDecodeError, ValueError):
-                        continue
-                    # Time filter
-                    if time_range:
-                        start, end = time_range
-                        if ev.timestamp < start or ev.timestamp > end:
-                            continue
-                    # Keyword match
-                    text = f"{ev.topic} {ev.summary} {' '.join(ev.keywords)}".lower()
-                    if any(t in text for t in tokens):
-                        results.append(ev)
-        except OSError:
-            pass
+        for d in read_jsonl(self._path, skip_corrupt=True):
+            try:
+                ev = TimelineEvent.from_dict(d)
+            except (TypeError, ValueError):
+                continue
+            if time_range:
+                start, end = time_range
+                if ev.timestamp < start or ev.timestamp > end:
+                    continue
+            text = f"{ev.topic} {ev.summary} {' '.join(ev.keywords)}".lower()
+            if any(t in text for t in tokens):
+                results.append(ev)
 
         results.sort(key=lambda e: e.timestamp, reverse=True)
         return results
@@ -209,20 +141,13 @@ class TemporalMemoryIndex:
         if not os.path.isfile(self._path):
             return []
         results: list[TimelineEvent] = []
-        try:
-            with open(self._path, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        ev = TimelineEvent.from_dict(json.loads(line))
-                    except (json.JSONDecodeError, ValueError):
-                        continue
-                    if start <= ev.timestamp <= end:
-                        results.append(ev)
-        except OSError:
-            pass
+        for d in read_jsonl(self._path, skip_corrupt=True):
+            try:
+                ev = TimelineEvent.from_dict(d)
+            except (TypeError, ValueError):
+                continue
+            if start <= ev.timestamp <= end:
+                results.append(ev)
         return results
 
     # ── Public API ────────────────────────────────────────────────────────────

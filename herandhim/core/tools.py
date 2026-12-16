@@ -689,6 +689,15 @@ MEMORY_TOOLS: list[dict] = [
         ["query"],
     ),
     _fn(
+        "read_full_memory",
+        (
+            "Read the full untruncated entry for a memory key or companion_fact ID "
+            "surfaced by ambient memory snippets."
+        ),
+        {"key": {"type": "string", "description": "The exact memory key or 'companion_fact:<key>' ID."}},
+        ["key"],
+    ),
+    _fn(
         "memory_get",
         (
             "Read a specific memory file by path. "

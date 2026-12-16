@@ -31,6 +31,8 @@ from .onboard import (
     _MIN_TRAITS,
     _OCCUPATIONS,
     _PROACTIVITIES,
+    _RELATIONSHIP_PACINGS,
+    _RELATIONSHIP_START_MODES,
     _STRESSES,
     _TONES,
     _TRAITS_ADDITIONAL,
@@ -71,9 +73,11 @@ OPTIONS: dict[str, list[dict]] = {
     "archetype":        _opt(_ARCHETYPES),
     "dynamic":          _opt(_DYNAMICS),
     "tone":             _opt(_TONES),
-    "proactivity":      _opt(_PROACTIVITIES),
-    "stress":           _opt(_STRESSES),
-    "deepTalk":         _opt(_DEEP_TALKS),
+    "proactivity":           _opt(_PROACTIVITIES),
+    "stress":                _opt(_STRESSES),
+    "deepTalk":              _opt(_DEEP_TALKS),
+    "relationshipStartMode": _opt(_RELATIONSHIP_START_MODES),
+    "relationshipPacing":    _opt(_RELATIONSHIP_PACINGS),
 }
 
 # Multi-select traits: rendered as four expandable groups in the UI.
@@ -98,6 +102,8 @@ _OPTIONAL_DEFAULTS: dict[str, str] = {
     "userLanguage": "en",
     "companionOccupation": "freelancer",
     "companionCountry": "OTHER",
+    "relationshipStartMode": "just_met",
+    "relationshipPacing": "balanced",
 }
 
 
@@ -221,6 +227,11 @@ def apply_choices(choices: dict[str, Any]) -> dict[str, Any]:
 
     cfg = config.load()
     cfg["companion"] = cleaned
+    cfg["relationship"] = {
+        **(cfg.get("relationship") or {}),
+        "startMode": cleaned.get("relationshipStartMode", "just_met"),
+        "pacing": cleaned.get("relationshipPacing", "balanced"),
+    }
     _update_proactive_config(cfg, cleaned["proactivity"])
     culture_source = cleaned.get("companionCountry") or cleaned.get("userCountry") or ""
     cfg.setdefault("agent", {})["culture"] = country_to_culture(culture_source)
@@ -248,6 +259,17 @@ def apply_choices(choices: dict[str, Any]) -> dict[str, Any]:
     )
 
     _persist_config(cfg)
+
+    # Sync RelationshipStore initial stage if relationship hasn't progressed yet
+    try:
+        from .core.memory.emotional_graph import RelationshipStore
+        affect_dir = config.HERANDHIM_HOME / "context" / "affect"
+        store = RelationshipStore(str(affect_dir))
+        prog = store.get_progression_state()
+        if not prog.get("active_days"):
+            store.reset_for_start_mode(cleaned.get("relationshipStartMode", "just_met"))
+    except Exception:
+        pass
 
     # Identity files — the Agent's persona loader reads these from disk.
     context_dir = str(config.HERANDHIM_HOME / "context")

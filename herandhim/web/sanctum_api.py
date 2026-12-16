@@ -125,11 +125,24 @@ async def status(request: Request) -> JSONResponse:
     if last_at is not None:
         seconds_since = (datetime.now(timezone.utc) - last_at).total_seconds()
     status_str, color, tagline = _status_for_gap(seconds_since)
+    life_status: dict[str, Any] = {}
+    try:
+        from ..core import life_sim
+        life_status = life_sim.get_current_activity()
+        if life_status.get("has_plan") and life_status.get("activity"):
+            act = str(life_status["activity"]).strip()
+            if life_status.get("availability") == "sleeping":
+                tagline = f"Sleeping · {act[:40]}"
+            elif life_status.get("availability") in ("busy", "commuting"):
+                tagline = f"{act[:48]}"
+    except Exception:
+        life_status = {}
     return JSONResponse({
         "status":          status_str,
         "color":           color,
         "tagline":         tagline,
         "seconds_since":   int(seconds_since) if seconds_since is not None else None,
+        "lifeStatus":      life_status,
     })
 
 

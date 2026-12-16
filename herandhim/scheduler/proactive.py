@@ -22,8 +22,13 @@ leave her with no memory of her own message.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import asdict, dataclass, field
+import json
 import logging
+import os
+from pathlib import Path
 import random
+import tempfile
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -33,6 +38,7 @@ from apscheduler.triggers.cron import CronTrigger
 from .. import config
 from ..core import lang as _lang
 from ..core import proactive_state as _pstate
+from ..core import timectx
 
 if TYPE_CHECKING:
     from ..channels.line_bot import LineBot
@@ -331,6 +337,37 @@ def _build_prompt(
                     "were chatting about last time."
                 )
 
+    # ── Stage-aware tone (4.3) ──────────────────────────────────────────────
+    stage = "just_met"
+    if agent is not None:
+        try:
+            stage = agent.memory.relationship.get_stage()
+        except Exception:
+            stage = "just_met"
+    if is_th:
+        stage_hint = {
+            "just_met": "ระดับความสัมพันธ์ตอนนี้: เพิ่งรู้จักกันใหม่ๆ — ทักทายสุภาพกึ่งกันเอง เบาๆ สดใส ไม่ต้องอ้อนหรือหึงหวง",
+            "getting_close": "ระดับความสัมพันธ์ตอนนี้: คนคุย/กำลังจีบกัน — ทักแบบแอบเขิน หยอดหรือแซวเบาๆ ให้ดูน่าคุยต่อ",
+            "dating": "ระดับความสัมพันธ์ตอนนี้: เป็นแฟนกันแล้ว — ทักแบบแฟนที่คิดถึงและใส่ใจ ใช้คำเรียกหรืออ้อนได้ตามธรรมชาติ",
+            "deeply_bonded": "ระดับความสัมพันธ์ตอนนี้: สนิทใจกันมาก — ทักแบบเป็นกันเองสุดๆ สั้น อบอุ่น รู้ใจกัน",
+        }.get(stage, "")
+    elif is_cn:
+        stage_hint = {
+            "just_met": "当前关系阶段：刚认识 — 友好自然地打招呼，不要过度粘人或吃醋。",
+            "getting_close": "当前关系阶段：暧昧升温中 — 可以轻松调侃、带点小心动。",
+            "dating": "当前关系阶段：热恋伴侣 — 自然表达思念和关心，可以撒娇。",
+            "deeply_bonded": "当前关系阶段：深度依恋 — 像老夫老妻般松弛自然、默契满满。",
+        }.get(stage, "")
+    else:
+        stage_hint = {
+            "just_met": "Relationship stage: JUST MET — keep it light, friendly, curious, not clingy or jealous.",
+            "getting_close": "Relationship stage: GETTING CLOSE — warm, playful, subtle flirting.",
+            "dating": "Relationship stage: DATING — affectionate partner energy, warm and personal.",
+            "deeply_bonded": "Relationship stage: DEEPLY BONDED — effortless intimacy and shared shorthand.",
+        }.get(stage, "")
+    if stage_hint:
+        sentiment_instruction = (stage_hint + "\n" + sentiment_instruction).strip()
+
     # ── Follow up on something SPECIFIC ────────────────────────────────────
     # A topic label alone ("work stress") can't produce "did the thing with
     # your boss blow over?" — pull the actual event summary from the affect
@@ -451,6 +488,255 @@ def _proactive_chat(agent, prompt: str) -> str:
     return fn(prompt) if callable(fn) else agent.chat(prompt)
 
 
+# ── Unified Proactive Queue, Hard Gates & D-Reflection (6.3) ─────────────────
+
+_DRAFT_TTL_HOURS = 24
+
+
+@dataclass
+class ProactiveCandidate:
+    """A single candidate topic queued for the Unified Proactive Gate."""
+
+    id: str
+    source: str  # personal_date | delayed_callback | wishlist | mini_arc | unfinished_thread | checkin
+    topic: str
+    prompt_hint: str
+    priority: int
+    urgency: float = 0.5
+    allow_when_busy: bool = False
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _drafts_path() -> Path:
+    return config.HERANDHIM_HOME / "context" / "proactive_drafts.json"
+
+
+def _atomic_write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.remove(tmp_name)
+            except OSError:
+                pass
+
+
+def load_proactive_drafts(now: datetime | None = None) -> list[ProactiveCandidate]:
+    """Load non-expired deferred proactive candidates from ``proactive_drafts.json``."""
+    p = _drafts_path()
+    if not p.is_file():
+        return []
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            return []
+    except (OSError, json.JSONDecodeError, ValueError):
+        return []
+
+    cur = (now or timectx.now_in_bot_tz()).replace(tzinfo=None)
+    cutoff = cur - timedelta(hours=_DRAFT_TTL_HOURS)
+    out: list[ProactiveCandidate] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        created_raw = str(item.get("created_at") or "")
+        if created_raw:
+            try:
+                created_dt = datetime.fromisoformat(created_raw).replace(tzinfo=None)
+                if created_dt < cutoff:
+                    continue
+            except ValueError:
+                pass
+        cid = str(item.get("id") or "").strip()
+        src = str(item.get("source") or "").strip()
+        if not cid or not src:
+            continue
+        out.append(
+            ProactiveCandidate(
+                id=cid,
+                source=src,
+                topic=str(item.get("topic") or ""),
+                prompt_hint=str(item.get("prompt_hint") or ""),
+                priority=int(item.get("priority") or 40),
+                urgency=float(item.get("urgency") or 0.5),
+                allow_when_busy=bool(item.get("allow_when_busy", False)),
+                metadata=dict(item.get("metadata") or {}),
+            )
+        )
+    return out
+
+
+def save_proactive_drafts(
+    candidates: list[ProactiveCandidate],
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Persist meaningful deferred candidates (excluding plain check-ins) with 24h TTL."""
+    cur = (now or timectx.now_in_bot_tz()).replace(tzinfo=None)
+    existing = {d.id: d for d in load_proactive_drafts(now=cur)}
+    for c in candidates:
+        if c.source == "checkin":
+            continue
+        existing[c.id] = c
+
+    rows: list[dict[str, Any]] = []
+    for c in sorted(existing.values(), key=lambda x: x.priority, reverse=True)[:12]:
+        d = c.to_dict()
+        d["created_at"] = cur.isoformat(timespec="seconds")
+        rows.append(d)
+    _atomic_write_json(_drafts_path(), rows)
+
+
+def remove_proactive_draft(candidate_id: str) -> None:
+    """Remove a delivered or skipped candidate from ``proactive_drafts.json``."""
+    p = _drafts_path()
+    if not p.is_file():
+        return
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            return
+    except (OSError, json.JSONDecodeError, ValueError):
+        return
+    filtered = [r for r in raw if isinstance(r, dict) and r.get("id") != candidate_id]
+    _atomic_write_json(p, filtered)
+
+
+def evaluate_hard_gates(
+    candidate: ProactiveCandidate,
+    *,
+    session_id: str,
+    now: datetime,
+    quiet_range: tuple[int, int],
+    max_daily: int,
+    stage: str = "getting_close",
+    companion_availability: str = "free",
+    can_deliver: bool = True,
+    enabled: bool = True,
+    presence: _pstate.UserPresenceStore | None = None,
+    channel_today_count: int = 0,
+    base_min_gap_minutes: float = 90.0,
+) -> tuple[bool, str]:
+    """Enforce code-level hard gates before any proactive LLM generation or push.
+
+    Returns ``(allowed, reason_code)``.
+    """
+    if not enabled:
+        return False, "proactive_disabled"
+
+    q_start, q_end = quiet_range
+    if q_start <= q_end:
+        in_quiet = q_start <= now.hour < q_end
+    else:
+        in_quiet = now.hour >= q_start or now.hour < q_end
+    if in_quiet:
+        return False, "quiet_hours"
+
+    if not can_deliver:
+        return False, "channel_cannot_deliver"
+
+    avail = str(companion_availability or "free").strip().lower()
+    if avail == "sleeping":
+        return False, "companion_sleeping"
+    if avail in ("busy", "commuting") and not candidate.allow_when_busy:
+        return False, f"companion_{avail}"
+
+    store = presence or _pstate.get_presence_store()
+    sent_24h = max(channel_today_count, store.sent_in_last_24h(session_id, now=now))
+    effective_cap = max_daily
+    if stage == "just_met" and candidate.source != "personal_date":
+        effective_cap = min(max_daily, 2)
+    if sent_24h >= effective_cap:
+        return False, "daily_cap_reached"
+
+    sec_since = store.seconds_since_last_sent(session_id, now=now)
+    if sec_since is not None:
+        if candidate.source in ("personal_date", "delayed_callback"):
+            required_gap_sec = 20.0 * 60.0
+        else:
+            required_gap_sec = store.effective_min_gap_minutes(
+                session_id, base_min_gap=base_min_gap_minutes,
+            ) * 60.0
+        if sec_since < required_gap_sec:
+            return False, "min_gap_backoff"
+
+    streak = store.get_ignore_streak(session_id)
+    if candidate.source == "checkin":
+        if streak >= 3:
+            return False, "ignore_streak_paused"
+        if not store.likely_active(session_id, now.hour, now=now):
+            return False, "user_unlikely_active"
+
+    return True, "ok"
+
+
+def select_best_candidate_d_reflection(
+    provider: Any,
+    candidates: list[ProactiveCandidate],
+    context: dict[str, Any],
+) -> dict[str, Any]:
+    """D-Reflection editorial layer: pick best candidate, defer to draft, or skip.
+
+    Falls back deterministically to the highest-priority candidate when
+    ``proactive.dReflection`` is disabled, ``provider`` is missing, or the
+    editorial LLM call returns invalid JSON.
+    """
+    if not candidates:
+        return {"action": "skip", "selected_id": "", "reason": "no_candidates"}
+
+    ordered = sorted(candidates, key=lambda c: (c.priority, c.urgency), reverse=True)
+    top = ordered[0]
+
+    if provider is None or not config.proactive_d_reflection():
+        return {"action": "send", "selected_id": top.id, "reason": "deterministic_top"}
+
+    cand_lines = [
+        f"- id={c.id} | source={c.source} | priority={c.priority} | topic={c.topic[:60]} | hint={c.prompt_hint[:90]}"
+        for c in ordered[:6]
+    ]
+    prompt = (
+        "You are a thoughtful editorial gate deciding whether an AI companion should "
+        "send a proactive push message RIGHT NOW, defer it as a draft, or skip it.\n"
+        f"Context: time={context.get('time', '')}, stage={context.get('stage', '')}, "
+        f"companion_activity={context.get('companion_activity', '')} ({context.get('companion_availability', 'free')}), "
+        f"user_ignore_streak={context.get('ignore_streak', 0)}, "
+        f"sent_last_24h={context.get('sent_last_24h', 0)}/{context.get('max_daily', 6)}.\n"
+        "Candidates:\n" + "\n".join(cand_lines) + "\n\n"
+        'Return JSON ONLY: {"action": "send" | "defer" | "skip", "selected_id": "<id>", "reason": "<short>"}\n'
+        "Rules: prefer 'send' for personal_date/delayed_callback/high-value items; "
+        "'defer' if timing is weak and saving a push quota slot is wiser; 'skip' only if redundant."
+    )
+    try:
+        resp = provider.chat(messages=[{"role": "user", "content": prompt}], tools=[])
+        raw = (resp.choices[0].message.content or "").strip()
+        if "{" in raw and "}" in raw:
+            raw = raw[raw.find("{") : raw.rfind("}") + 1]
+        data = json.loads(raw)
+        action = str(data.get("action") or "send").strip().lower()
+        if action not in ("send", "defer", "skip"):
+            action = "send"
+        sel_id = str(data.get("selected_id") or top.id).strip()
+        valid_ids = {c.id for c in ordered}
+        if sel_id not in valid_ids:
+            sel_id = top.id
+        return {
+            "action": action,
+            "selected_id": sel_id,
+            "reason": str(data.get("reason") or "")[:120],
+        }
+    except Exception:
+        return {"action": "send", "selected_id": top.id, "reason": "fallback_top"}
+
+
 class ProactiveMessenger:
     """Probabilistic proactive messaging via Telegram or LINE, with Soul Mate emotional gating."""
 
@@ -553,8 +839,175 @@ class ProactiveMessenger:
         await self._telegram_bot.send_message(chat_id, text)
         return True
 
-    async def _tick(self, chat_id: int | str, channel: str = "telegram") -> None:
-        """Called every 5 minutes by APScheduler."""
+    def _collect_candidates(
+        self,
+        session_id: str,
+        now: datetime,
+        sentiment_ctx: dict[str, Any],
+        agent: Any,
+        *,
+        roll_value: float,
+        threshold: float,
+    ) -> list[ProactiveCandidate]:
+        """Aggregate proactive candidates from all subsystems into one unified queue."""
+        candidates: dict[str, ProactiveCandidate] = {}
+
+        # 1. Personal dates (birthdays, interviews, anniversaries)
+        date_hits = _todays_personal_dates()
+        if date_hits:
+            labels = "; ".join(h.label for h in date_hits[:2])
+            candidates["personal_date:today"] = ProactiveCandidate(
+                id="personal_date:today",
+                source="personal_date",
+                topic=labels,
+                prompt_hint=f"Today is {labels} — reach out specifically about this.",
+                priority=100,
+                urgency=1.0,
+                allow_when_busy=True,
+            )
+
+        # 2. Delayed callbacks queued during Busy Mode (6.1)
+        try:
+            from ..core import life_sim as _life_sim
+            for cb in _life_sim.get_due_callbacks(now, session_id=session_id):
+                cid = f"callback:{cb.id}"
+                candidates[cid] = ProactiveCandidate(
+                    id=cid,
+                    source="delayed_callback",
+                    topic=cb.topic_summary,
+                    prompt_hint=(
+                        f"You're free now after being busy earlier. Circle back warmly on "
+                        f"what they texted about earlier: '{cb.topic_summary}'."
+                    ),
+                    priority=85,
+                    urgency=0.85,
+                    allow_when_busy=False,
+                    metadata={"callback_id": cb.id},
+                )
+        except Exception:
+            pass
+
+        # 3. Wishlist items due now
+        try:
+            from .wishlist import WishlistManager
+            wl = WishlistManager()
+            due = wl.due_now(now)
+            if due:
+                wish, score = due[0]
+                cid = f"wish:{wish.id}"
+                candidates[cid] = ProactiveCandidate(
+                    id=cid,
+                    source="wishlist",
+                    topic=wish.text[:80],
+                    prompt_hint=wish.text,
+                    priority=75,
+                    urgency=min(1.0, float(score)),
+                    allow_when_busy=False,
+                    metadata={"wish_id": wish.id, "wish_text": wish.text},
+                )
+        except Exception:
+            pass
+
+        # 4. Companion Personal Mini-Arcs (6.2) & Unfinished emotional threads (prob-gated)
+        if roll_value <= min(1.0, threshold * 2.5):
+            try:
+                from ..core.life_world import MiniArcStore
+                for item in MiniArcStore().get_proactive_candidates():
+                    cid = str(item.get("id") or "")
+                    if cid and cid not in candidates:
+                        candidates[cid] = ProactiveCandidate(
+                            id=cid,
+                            source="mini_arc",
+                            topic=str(item.get("topic") or ""),
+                            prompt_hint=str(item.get("prompt_hint") or ""),
+                            priority=int(item.get("priority") or 60),
+                            urgency=float(item.get("urgency") or 0.6),
+                            allow_when_busy=False,
+                            metadata={"arc_id": item.get("arc_id", "")},
+                        )
+            except Exception:
+                pass
+
+            if agent is not None:
+                try:
+                    from ..core.humanize import open_thread
+                    thread = open_thread(agent)
+                    if thread:
+                        candidates["thread:recent"] = ProactiveCandidate(
+                            id="thread:recent",
+                            source="unfinished_thread",
+                            topic=thread[:80],
+                            prompt_hint=f"Follow up naturally on their recent event: {thread}",
+                            priority=55,
+                            urgency=0.6,
+                            allow_when_busy=False,
+                        )
+                except Exception:
+                    pass
+
+        # 5. Saved deferred drafts (within 24h TTL)
+        for draft in load_proactive_drafts(now=now):
+            if draft.id not in candidates:
+                candidates[draft.id] = draft
+
+        # 6. General probabilistic check-in
+        if roll_value <= threshold:
+            candidates["checkin:general"] = ProactiveCandidate(
+                id="checkin:general",
+                source="checkin",
+                topic="casual check-in",
+                prompt_hint="Casual everyday check-in tailored to current time, mood, and relationship stage.",
+                priority=30,
+                urgency=0.35,
+                allow_when_busy=False,
+            )
+
+        return list(candidates.values())
+
+    @staticmethod
+    def _build_candidate_prompt(
+        candidate: ProactiveCandidate,
+        now: datetime,
+        sentiment_ctx: dict[str, Any] | None,
+        agent: Any,
+    ) -> str:
+        if candidate.source == "wishlist":
+            wish_text = str(candidate.metadata.get("wish_text") or candidate.prompt_hint or candidate.topic)
+            return _build_wish_prompt(wish_text, now)
+        if candidate.source in ("delayed_callback", "mini_arc"):
+            time_str = now.strftime("%H:%M")
+            if _lang.is_thai():
+                weekday = _WEEKDAYS_TH[now.weekday()]
+                return (
+                    f"ตอนนี้เป็น{weekday} เวลา {time_str}\n"
+                    f"{candidate.prompt_hint}\n"
+                    "พิมพ์เหมือนแชท LINE คุยกับแฟนตามปกติ 1–2 ฟองสั้นๆ เว้นบรรทัดคั่น "
+                    "ส่งเฉพาะเนื้อหาข้อความเลย"
+                )
+            if _lang.is_chinese():
+                weekday = _WEEKDAYS_ZH[now.weekday()]
+                return (
+                    f"现在是{weekday} {time_str}。\n"
+                    f"{candidate.prompt_hint}\n"
+                    "像微信聊天一样自然发1-2段短消息，用空行隔开，不要前缀或解释。"
+                )
+            weekday = _WEEKDAYS_EN[now.weekday()]
+            return (
+                f"It's {weekday} {time_str}.\n"
+                f"{candidate.prompt_hint}\n"
+                "Text naturally in 1–2 short paragraphs separated by a blank line. "
+                "Output only the message content."
+            )
+        return _build_prompt(now, sentiment_ctx, agent=agent)
+
+    async def _tick(
+        self,
+        chat_id: int | str,
+        channel: str = "telegram",
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        """Called every 5 minutes by APScheduler via Unified Hard Gates + D-Reflection."""
         if channel in self._running_channels or (channel == "telegram" and self._running_tick):
             logger.debug("[Proactive:%s] Previous tick still running — skipping.", channel)
             return
@@ -565,13 +1018,13 @@ class ProactiveMessenger:
             if not config.get_bool("proactive", "enabled", default=True):
                 return
 
-            now = datetime.now()
-            self._reset_if_new_day(now.date())
+            cur = now or timectx.now_in_bot_tz()
+            self._reset_if_new_day(cur.date())
 
             if self._channel_count(channel) >= self._max_daily():
                 return
 
-            if self._in_quiet_hours(now.hour):
+            if self._in_quiet_hours(cur.hour):
                 return
 
             if not self._can_deliver(channel):
@@ -579,56 +1032,142 @@ class ProactiveMessenger:
                     logger.info("[Proactive:line] Monthly LINE push quota reached — skipping tick.")
                 return
 
-            # ── Wishlist preempt: if a wish is due, surface it instead of
-            #    rolling a random proactive. Wish-driven nudges consume the
-            #    same maxDaily budget as normal proactive messages.
-            if await self._maybe_send_wish(chat_id, now, channel=channel):
-                return
-
-            lo, hi = self._prob_range()
-            threshold = random.uniform(lo, hi)
-
-            # ── Soul Mate: emotional gating ──────────────────────────────────
-            # Get sentiment context to adjust probability
             session_id = self._chat_session_id(chat_id, channel=channel)
             agent = self._sm.get(session_id)
             sentiment_ctx = _get_sentiment_context(agent) if agent else {}
 
-            # ── Personal dates preempt ──────────────────────────────────────
-            # Their birthday / an interview today is the one thing that must
-            # never be lost to a dice roll. Quiet hours and the daily cap above
-            # still apply, so it lands on the first eligible morning tick.
-            if _todays_personal_dates():
-                logger.info("[Proactive:%s] Personal date today — bypassing the roll.", channel)
-                await self._generate_and_send(chat_id, now, sentiment_ctx, channel=channel)
-                return
-
-            # Boost probability if user seems down
+            lo, hi = self._prob_range()
+            threshold = random.uniform(lo, hi)
             if sentiment_ctx.get("sentiment") == "negative":
                 threshold *= _NEGATIVE_SENTIMENT_BOOST
-                logger.debug(
-                    "[Proactive:%s] Negative sentiment detected — boosting threshold to %.4f",
-                    channel, threshold,
-                )
-
-            # Boost probability if long silence
-            hours_since = sentiment_ctx.get("hours_since_last", 999)
-            if hours_since > _LONG_SILENCE_HOURS:
+            if sentiment_ctx.get("hours_since_last", 999) > _LONG_SILENCE_HOURS:
                 threshold *= 1.5
-                logger.debug(
-                    "[Proactive:%s] Long silence (%.1f h) — boosting threshold to %.4f",
-                    channel, hours_since, threshold,
-                )
+            roll_value = random.random()
 
-            roll = random.random()
-            if roll > threshold:
+            candidates = self._collect_candidates(
+                session_id,
+                cur,
+                sentiment_ctx,
+                agent,
+                roll_value=roll_value,
+                threshold=threshold,
+            )
+            if not candidates:
                 return
 
-            logger.info(
-                "[Proactive:%s] Tick hit! (roll=%.4f <= %.4f) — sending message #%d today.",
-                channel, roll, threshold, self._channel_count(channel) + 1,
+            # Companion availability (6.1) + Relationship stage (4.3)
+            companion_status: dict[str, Any] = {}
+            try:
+                from ..core import life_sim as _life_sim
+                companion_status = _life_sim.get_current_activity(cur)
+            except Exception:
+                companion_status = {"availability": "free", "activity": ""}
+            avail = str(companion_status.get("availability") or "free")
+
+            stage = "getting_close"
+            if agent is not None:
+                try:
+                    stage = agent.memory.relationship.get_stage()
+                except Exception:
+                    stage = "getting_close"
+
+            presence = _pstate.get_presence_store()
+            quiet_range = self._quiet_range()
+            max_daily = self._max_daily()
+            today_cnt = self._channel_count(channel)
+
+            eligible: list[ProactiveCandidate] = []
+            for cand in candidates:
+                allowed, reason = evaluate_hard_gates(
+                    cand,
+                    session_id=session_id,
+                    now=cur,
+                    quiet_range=quiet_range,
+                    max_daily=max_daily,
+                    stage=stage,
+                    companion_availability=avail,
+                    can_deliver=True,
+                    enabled=True,
+                    presence=presence,
+                    channel_today_count=today_cnt,
+                )
+                if allowed:
+                    eligible.append(cand)
+                else:
+                    logger.debug(
+                        "[Proactive:%s] Hard gate blocked %s (%s)",
+                        channel, cand.id, reason,
+                    )
+
+            if not eligible:
+                # Defer worthy non-checkin candidates (e.g. while sleeping/busy) without spending push quota
+                save_proactive_drafts(candidates, now=cur)
+                return
+
+            # D-Reflection Editorial Gate
+            provider = getattr(agent, "provider", None) if agent is not None else None
+            decision = select_best_candidate_d_reflection(
+                provider,
+                eligible,
+                {
+                    "time": cur.strftime("%H:%M"),
+                    "stage": stage,
+                    "companion_activity": companion_status.get("activity", ""),
+                    "companion_availability": avail,
+                    "ignore_streak": presence.get_ignore_streak(session_id),
+                    "sent_last_24h": max(today_cnt, presence.sent_in_last_24h(session_id, now=cur)),
+                    "max_daily": max_daily,
+                },
             )
-            await self._generate_and_send(chat_id, now, sentiment_ctx, channel=channel)
+            action = decision.get("action", "send")
+            selected_id = decision.get("selected_id", "")
+
+            if action == "defer":
+                save_proactive_drafts(eligible, now=cur)
+                logger.info("[Proactive:%s] D-Reflection deferred candidates to drafts.", channel)
+                return
+            if action == "skip":
+                if selected_id:
+                    remove_proactive_draft(selected_id)
+                logger.info("[Proactive:%s] D-Reflection skipped tick (%s).", channel, decision.get("reason", ""))
+                return
+
+            chosen = next((c for c in eligible if c.id == selected_id), eligible[0])
+            target_agent = agent or self._sm.get_or_create(session_id)
+            prompt = self._build_candidate_prompt(chosen, cur, sentiment_ctx, target_agent)
+
+            logger.info(
+                "[Proactive:%s] Delivering candidate %s (source=%s, message #%d today).",
+                channel, chosen.id, chosen.source, today_cnt + 1,
+            )
+            delivered = await self._generate_and_send(
+                chat_id,
+                cur,
+                sentiment_ctx,
+                channel=channel,
+                prompt_override=prompt,
+            )
+            if delivered:
+                remove_proactive_draft(chosen.id)
+                remaining = [c for c in eligible if c.id != chosen.id and c.source != "checkin"]
+                if remaining:
+                    save_proactive_drafts(remaining, now=cur)
+                if chosen.source == "wishlist":
+                    try:
+                        from .wishlist import WishlistManager
+                        wish_id = str(chosen.metadata.get("wish_id") or "")
+                        if wish_id:
+                            WishlistManager().mark_surfaced(wish_id)
+                    except Exception:
+                        pass
+                elif chosen.source == "delayed_callback":
+                    try:
+                        from ..core import life_sim as _life_sim
+                        cb_id = str(chosen.metadata.get("callback_id") or "")
+                        if cb_id:
+                            _life_sim.mark_callback_delivered(cb_id)
+                    except Exception:
+                        pass
         finally:
             self._running_channels.discard(channel)
             if channel == "telegram":
@@ -643,14 +1182,15 @@ class ProactiveMessenger:
         sentiment_ctx: dict[str, Any] | None = None,
         *,
         channel: str = "telegram",
-    ) -> None:
+        prompt_override: str | None = None,
+    ) -> bool:
         if not self._can_deliver(channel):
-            return
+            return False
         session_id = self._chat_session_id(chat_id, channel=channel)
         agent = self._sm.get_or_create(session_id)
         # Built after the agent exists so it can read the affect graph for a
         # specific follow-up.
-        prompt = _build_prompt(now, sentiment_ctx, agent=agent)
+        prompt = prompt_override or _build_prompt(now, sentiment_ctx, agent=agent)
         loop = asyncio.get_running_loop()
 
         # ── Soul Mate: update proactive count for milestones ────────────────
@@ -672,29 +1212,30 @@ class ProactiveMessenger:
                 )
         except Exception as exc:
             logger.exception("[Proactive:%s] Generation failed: %s", channel, exc)
-            return
+            return False
 
         text = (response or "").strip()
         if not text:
-            return
+            return False
 
         try:
             sent = await self._deliver_text(channel, chat_id, text)
             if not sent:
                 logger.warning("[Proactive:%s] Delivery skipped or rejected for %s", channel, chat_id)
-                return
+                return False
             count = self._increment_count(channel)
-            _pstate.record_sent(session_id)
+            _pstate.record_sent(session_id, now=now)
             logger.info(
                 "[Proactive:%s] Delivered message #%d to %s.",
                 channel, count, chat_id,
             )
         except Exception as exc:
             logger.error("[Proactive:%s] Delivery failed: %s", channel, exc)
-            return
+            return False
 
         # Optionally attach a selfie — gated by config probability and Seedream key.
         await self._maybe_send_selfie(chat_id, channel=channel)
+        return True
 
     async def _maybe_send_wish(
         self, chat_id: int | str, now: datetime, *, channel: str = "telegram",

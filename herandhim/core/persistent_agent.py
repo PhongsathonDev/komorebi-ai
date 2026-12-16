@@ -85,6 +85,16 @@ class PersistentAgent(Agent):
 
         self.messages = [initial_system] + saved
 
+        # Restore last activity timestamp from the latest saved non-system message
+        # so silence duration stays accurate across server restarts (5.1 / 5.3).
+        for msg in reversed(saved):
+            if msg.get("role") != "system" and msg.get("_ts"):
+                try:
+                    self._last_activity_ts = datetime.fromisoformat(str(msg["_ts"])).timestamp()
+                except Exception:
+                    pass
+                break
+
         # Re-infer which skills were loaded so _use_skill doesn't double-inject
         for msg in saved:
             if msg.get("role") == "system":
@@ -101,6 +111,15 @@ class PersistentAgent(Agent):
             "[PersistentAgent] Restored session '%s': %d messages, %d skills",
             self._session_id, len(saved), len(self.loaded_skill_names),
         )
+
+        # Startup compaction check (3.3): compact restored oversized sessions at
+        # boot so live turns don't stall mid-conversation.
+        if getattr(self, "idle_only_compaction", False) and self.auto_compaction:
+            try:
+                if self._maybe_auto_compact(force_idle=True):
+                    self._save()
+            except Exception as exc:
+                logger.debug("[PersistentAgent] Startup compaction skipped: %s", exc)
 
     def _inject_memory_refresh(self) -> None:
         """Append a fresh memory snapshot as a system message.
@@ -174,7 +193,11 @@ class PersistentAgent(Agent):
         Here we drop that synthetic user message after generation and keep
         only the assistant reply (the message actually delivered)."""
         start = len(self.messages)
-        response = super().chat(user_input)
+        self._in_proactive_turn = True
+        try:
+            response = super().chat(user_input)
+        finally:
+            self._in_proactive_turn = False
         if start < len(self.messages) and self.messages[start].get("role") == "user":
             del self.messages[start]
         self._save()

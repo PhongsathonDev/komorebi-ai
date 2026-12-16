@@ -21,6 +21,13 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any
 
+from ..jsonl_utils import (
+    append_jsonl,
+    count_jsonl_lines,
+    read_jsonl,
+    rewrite_jsonl_atomic,
+)
+
 logger = logging.getLogger(__name__)
 
 # ── Constants ─────────────────────────────────────────────────────────────────
@@ -125,93 +132,41 @@ class EmotionalGraph:
     def _read_all(self) -> list[dict]:
         """Read all events from the JSONL file (oldest first).
 
-        Note: With pruning enabled, the file is kept at a manageable size
-        (at most MAX_EVENTS_KEEP entries covering up to MAX_DAYS_KEEP days).
+        Corrupt lines are skipped with a warning via ``jsonl_utils.read_jsonl``.
         """
-        if not os.path.isfile(self._path):
-            return []
-        events: list[dict] = []
-        try:
-            with open(self._path, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if line:
-                        try:
-                            events.append(json.loads(line))
-                        except json.JSONDecodeError:
-                            continue
-        except OSError:
-            pass
-        return events
+        return read_jsonl(self._path, skip_corrupt=True)
 
     def _atomic_append(self, event: dict) -> None:
         """Atomically append one event to the JSONL file."""
-        os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
-        try:
-            with open(self._path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(event, ensure_ascii=False) + "\n")
-        except OSError as exc:
-            logger.warning("Failed to write emotional_graph event: %s", exc)
+        if not append_jsonl(self._path, event):
+            logger.warning("Failed to write emotional_graph event to %s", self._path)
 
     def _count_lines(self) -> int:
         """Fast count of lines in the JSONL file (does not parse JSON)."""
-        if not os.path.isfile(self._path):
-            return 0
-        try:
-            with open(self._path, "rb") as f:
-                return sum(1 for _ in f)
-        except OSError:
-            return 0
+        return count_jsonl_lines(self._path)
 
     def _prune_old_events(self, before_days: int = MAX_DAYS_KEEP) -> None:
         """Delete events older than *before_days* days and trim to MAX_EVENTS_KEEP."""
         if not os.path.isfile(self._path):
             return
         cutoff = (datetime.now() - timedelta(days=before_days)).isoformat(timespec="seconds")
-        lines_to_keep: list[str] = []
-        try:
-            with open(self._path, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        ev = json.loads(line)
-                        if ev.get("ts", "") >= cutoff:
-                            lines_to_keep.append(json.dumps(ev, ensure_ascii=False) + "\n")
-                    except json.JSONDecodeError:
-                        continue
-        except OSError:
-            return
+        events = read_jsonl(self._path, skip_corrupt=True)
+        events_to_keep = [ev for ev in events if ev.get("ts", "") >= cutoff]
 
-        # If still over the max, keep only the most recent MAX_EVENTS_KEEP
-        if len(lines_to_keep) > MAX_EVENTS_KEEP:
-            lines_to_keep = lines_to_keep[-MAX_EVENTS_KEEP:]
+        if len(events_to_keep) > MAX_EVENTS_KEEP:
+            events_to_keep = events_to_keep[-MAX_EVENTS_KEEP:]
 
-        # If nothing changed, reset counter and return early
-        if len(lines_to_keep) == self._event_count:
+        if len(events_to_keep) == self._event_count:
             self._write_counter = 0
             return
 
-        # Atomic rewrite via temp file
-        tmp_path = self._path + ".tmp"
-        try:
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                f.writelines(lines_to_keep)
-            os.replace(tmp_path, self._path)
-            self._event_count = len(lines_to_keep)
+        if rewrite_jsonl_atomic(self._path, events_to_keep):
+            self._event_count = len(events_to_keep)
             self._write_counter = 0
             logger.info(
                 "[EmotionalGraph] Pruned to %d events (keeping last %d days).",
                 self._event_count, before_days,
             )
-        except OSError as exc:
-            logger.warning("Failed to prune emotional_graph: %s", exc)
-            try:
-                if os.path.isfile(tmp_path):
-                    os.remove(tmp_path)
-            except OSError:
-                pass
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -365,22 +320,46 @@ class EmotionalGraph:
 
 # ── RelationshipStore ─────────────────────────────────────────────────────────
 
+PACING_RULES: dict[str, dict[str, float | int]] = {
+    "fast": {"daily_cap": 16.0, "min_active_days": 2},
+    "balanced": {"daily_cap": 6.5, "min_active_days": 5},
+    "slow_burn": {"daily_cap": 3.2, "min_active_days": 12},
+}
+
+RELATIONSHIP_STAGES: tuple[str, ...] = (
+    "just_met",
+    "getting_close",
+    "dating",
+    "deeply_bonded",
+)
+
+
 class RelationshipStore:
-    """Maintains relationship state across multiple dimensions.
+    """Maintains 4-stage hybrid relationship progression and emotional dimensions.
 
-    Dimensions
-    ----------
-    - relationship_temperature : 0-100 (warmth / affection)
-    - trust                    : 0-100
-    - intimacy                 : 0-100
-    - understanding            : 0-100
+    Dimensions (0-100):
+      - relationship_temperature : warmth / affection
+      - trust                    : safety & emotional openness
+      - intimacy                 : closeness & flirtatious comfort
+      - understanding            : how well you know each other
 
-    Each dimension starts at 50.  Sentiment events nudge the values.
+    Hybrid progression axes:
+      1. Conversation quality & emotional target (external venting builds trust;
+         direct hostility/conflict toward the companion reduces scores).
+      2. Active chat days + daily gain cap (prevents 10-minute speedruns and
+         never decays on silence).
+      3. Milestone Gate: ``getting_close`` -> ``dating`` requires mutual
+         confirmation (or starting in ``dating`` mode).
     """
 
     DIMENSIONS = ("relationship_temperature", "trust", "intimacy", "understanding")
 
-    def __init__(self, affect_dir: str | None = None) -> None:
+    def __init__(
+        self,
+        affect_dir: str | None = None,
+        *,
+        start_mode: str | None = None,
+    ) -> None:
         if affect_dir is None:
             from ... import config as _cfg
             affect_dir = os.path.join(
@@ -390,97 +369,306 @@ class RelationshipStore:
         os.makedirs(self._affect_dir, exist_ok=True)
         self._path = os.path.join(self._affect_dir, "relationship.json")
         self._data: dict[str, float] = {}
+        self._start_mode: str = self._resolve_start_mode(start_mode)
+        self._dating_confirmed: bool = self._start_mode == "dating"
+        self._anniversary_date: str | None = None
+        self._active_days: list[str] = []
+        self._daily_gain_date: str = ""
+        self._daily_gain_used: float = 0.0
+        self._lock = threading.Lock()
         self._load()
+
+    @staticmethod
+    def _resolve_start_mode(start_mode: str | None = None) -> str:
+        if start_mode in ("just_met", "dating"):
+            return start_mode
+        try:
+            from ... import config as _cfg
+            return _cfg.relationship_start_mode()
+        except Exception:
+            return "just_met"
+
+    @staticmethod
+    def _resolve_pacing(pacing: str | None = None) -> str:
+        if pacing in PACING_RULES:
+            return pacing
+        try:
+            from ... import config as _cfg
+            return _cfg.relationship_pacing()
+        except Exception:
+            return "balanced"
 
     # ── Persistence ───────────────────────────────────────────────────────────
 
     def _load(self) -> None:
         if not os.path.isfile(self._path):
-            self._reset()
+            self._reset(self._start_mode)
             self._save()
             return
         try:
             with open(self._path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            self._data = {k: float(v) for k, v in data.items() if k in self.DIMENSIONS}
-        except (OSError, json.JSONDecodeError, ValueError):
-            self._reset()
+            if not isinstance(data, dict):
+                raise ValueError("invalid relationship.json")
+            base_val = 55.0 if data.get("start_mode") == "dating" else 12.0
+            self._data = {
+                k: max(0.0, min(100.0, float(data.get(k, base_val))))
+                for k in self.DIMENSIONS
+            }
+            sm = data.get("start_mode")
+            if sm in ("just_met", "dating"):
+                self._start_mode = sm
+            elif "dating_confirmed" not in data and self.get_closeness() >= 50.0:
+                # Backward-compat for legacy installs already at >= 50
+                self._dating_confirmed = True
+            if "dating_confirmed" in data:
+                self._dating_confirmed = bool(data.get("dating_confirmed"))
+            elif self._start_mode == "dating":
+                self._dating_confirmed = True
+            self._anniversary_date = data.get("anniversary_date") or None
+            raw_days = data.get("active_days") or []
+            self._active_days = sorted({str(d) for d in raw_days if str(d).strip()})
+            self._daily_gain_date = str(data.get("daily_gain_date") or "")
+            self._daily_gain_used = max(0.0, float(data.get("daily_gain_used", 0.0)))
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
+            self._reset(self._start_mode)
 
     def _save(self) -> None:
         """Atomic write via temporary file."""
         os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
+        payload: dict[str, Any] = {
+            **self._data,
+            "start_mode": self._start_mode,
+            "dating_confirmed": self._dating_confirmed,
+            "anniversary_date": self._anniversary_date,
+            "active_days": self._active_days,
+            "daily_gain_date": self._daily_gain_date,
+            "daily_gain_used": round(self._daily_gain_used, 3),
+        }
         try:
             fd, tmp = tempfile.mkstemp(suffix=".json", dir=os.path.dirname(self._path))
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(self._data, f, ensure_ascii=False, indent=2)
+                json.dump(payload, f, ensure_ascii=False, indent=2)
             os.replace(tmp, self._path)
         except OSError as exc:
             logger.warning("Failed to save relationship data: %s", exc)
 
-    def _reset(self) -> None:
-        self._data = {dim: 50.0 for dim in self.DIMENSIONS}
+    def _reset(self, start_mode: str | None = None) -> None:
+        mode = self._resolve_start_mode(start_mode)
+        self._start_mode = mode
+        if mode == "dating":
+            self._data = {dim: 55.0 for dim in self.DIMENSIONS}
+            self._dating_confirmed = True
+            self._anniversary_date = datetime.now().date().isoformat()
+        else:
+            self._data = {dim: 12.0 for dim in self.DIMENSIONS}
+            self._dating_confirmed = False
+            self._anniversary_date = None
+        self._active_days = []
+        self._daily_gain_date = ""
+        self._daily_gain_used = 0.0
+
+    def reset_for_start_mode(self, start_mode: str) -> None:
+        """Re-initialize dimensions and gate for a newly chosen start mode."""
+        with self._lock:
+            self._reset(start_mode)
+            self._save()
+
+    # ── Progression & Stage Queries ───────────────────────────────────────────
+
+    def get_closeness(self) -> float:
+        """Return overall closeness score (0-100)."""
+        if not self._data:
+            return 12.0
+        return sum(self._data.get(d, 12.0) for d in self.DIMENSIONS) / len(self.DIMENSIONS)
+
+    def get_stage(self) -> str:
+        """Return one of: 'just_met', 'getting_close', 'dating', 'deeply_bonded'."""
+        score = self.get_closeness()
+        if score < 25.0:
+            return "just_met"
+        if score < 50.0 or not self._dating_confirmed:
+            return "getting_close"
+        if score < 75.0:
+            return "dating"
+        return "deeply_bonded"
+
+    def can_accept_confession(self, pacing: str | None = None) -> bool:
+        """True if the Milestone Gate allows moving from getting_close -> dating."""
+        if self._dating_confirmed:
+            return True
+        rule = PACING_RULES[self._resolve_pacing(pacing)]
+        min_days = int(rule["min_active_days"])
+        return self.get_closeness() >= 38.0 and len(self._active_days) >= min_days
+
+    def confirm_dating(self, anniversary_date: str | None = None) -> bool:
+        """Unlock the Milestone Gate into 'dating' and record anniversary."""
+        with self._lock:
+            already = self._dating_confirmed
+            self._dating_confirmed = True
+            if not self._anniversary_date:
+                self._anniversary_date = anniversary_date or datetime.now().date().isoformat()
+            for dim in self.DIMENSIONS:
+                if self._data.get(dim, 12.0) < 52.0:
+                    self._data[dim] = 52.0
+            self._save()
+            return not already
+
+    def get_progression_state(self) -> dict[str, Any]:
+        """Return full progression metadata for prompts, UI, and diagnostics."""
+        pacing = self._resolve_pacing()
+        rule = PACING_RULES[pacing]
+        return {
+            "stage": self.get_stage(),
+            "closeness": round(self.get_closeness(), 2),
+            "start_mode": self._start_mode,
+            "pacing": pacing,
+            "dating_confirmed": self._dating_confirmed,
+            "anniversary_date": self._anniversary_date,
+            "active_days": list(self._active_days),
+            "active_day_count": len(self._active_days),
+            "min_active_days": int(rule["min_active_days"]),
+            "daily_gain_used": round(self._daily_gain_used, 2),
+            "daily_gain_cap": float(rule["daily_cap"]),
+            "can_accept_confession": self.can_accept_confession(pacing),
+        }
 
     # ── Public API ────────────────────────────────────────────────────────────
 
-    def update_from_sentiment(self, sentiment: str, intensity: float) -> None:
-        """Nudge relationship dimensions based on a sentiment event.
+    def update_from_sentiment(
+        self,
+        sentiment: str,
+        intensity: float,
+        *,
+        target: str = "external",
+        today: str | None = None,
+        pacing: str | None = None,
+    ) -> dict[str, Any]:
+        """Update relationship dimensions using hybrid 3-axis rules.
 
-        Positive → increase temperature, trust, intimacy, understanding
-        Negative → decrease temperature, trust; slightly affect others
-        Neutral  → small positive drift toward 50
+        4.2 target distinction:
+          - Negative + external venting -> user trusts you with vulnerability:
+            INCREASES trust, intimacy, understanding (within daily cap).
+          - Negative + companion target -> real hurt/conflict:
+            DECREASES relationship_temperature, trust, intimacy, understanding.
+        4.3 hybrid gates:
+          - Positive / external-negative / neutral gains are capped per active day.
+          - While ``dating_confirmed`` is False, dimensions stay capped below 49.5
+            (Milestone Gate holds at ``getting_close`` until mutual confirmation).
         """
-        delta = 0.0
-        if sentiment == "positive":
-            delta = intensity * 3.0  # +0 to +3 per event
-        elif sentiment == "negative":
-            delta = -intensity * 2.0  # -0 to -2 per event
-        else:
-            # Neutral: gentle drift toward 50
-            for dim in self.DIMENSIONS:
-                if self._data.get(dim, 50) < 50:
-                    delta = intensity * 0.5
-                elif self._data.get(dim, 50) > 50:
-                    delta = -intensity * 0.5
+        with self._lock:
+            today_str = today or datetime.now().date().isoformat()
+            if today_str not in self._active_days:
+                self._active_days.append(today_str)
+                self._active_days.sort()
+            if self._daily_gain_date != today_str:
+                self._daily_gain_date = today_str
+                self._daily_gain_used = 0.0
+
+            rule = PACING_RULES[self._resolve_pacing(pacing)]
+            daily_cap = float(rule["daily_cap"])
+            remaining_cap = max(0.0, daily_cap - self._daily_gain_used)
+            clamped_intensity = max(0.0, min(1.0, float(intensity)))
+            norm_target = (target or "external").lower()
+
+            deltas: dict[str, float] = {d: 0.0 for d in self.DIMENSIONS}
+            if sentiment == "negative" and norm_target in ("companion", "relationship"):
+                # Direct hurt/conflict toward the companion reduces closeness
+                base = -clamped_intensity * 3.0
+                deltas = {
+                    "relationship_temperature": base * 1.0,
+                    "trust": base * 0.8,
+                    "intimacy": base * 0.6,
+                    "understanding": base * 0.3,
+                }
+            elif sentiment == "negative":
+                # 4.2: Opening up about external stress/sadness builds trust & intimacy
+                deltas = {
+                    "relationship_temperature": clamped_intensity * 0.6,
+                    "trust": clamped_intensity * 2.2,
+                    "intimacy": clamped_intensity * 1.6,
+                    "understanding": clamped_intensity * 1.4,
+                }
+            elif sentiment == "positive":
+                base = clamped_intensity * 3.0
+                deltas = {
+                    "relationship_temperature": base * 1.0,
+                    "trust": base * 0.7,
+                    "intimacy": base * 0.8,
+                    "understanding": base * 0.7,
+                }
+            else:
+                # Neutral quality engagement gives a tiny familiarity bump (never decays)
+                deltas = {d: 0.3 for d in self.DIMENSIONS}
+
+            # Apply daily gain cap to positive deltas
+            avg_pos_delta = sum(max(0.0, v) for v in deltas.values()) / len(self.DIMENSIONS)
+            if avg_pos_delta > 0:
+                if remaining_cap <= 0:
+                    scale = 0.0
+                elif avg_pos_delta > remaining_cap:
+                    scale = remaining_cap / avg_pos_delta
                 else:
-                    delta = 0.0
-                self._data[dim] = max(0.0, min(100.0, self._data.get(dim, 50) + delta))
+                    scale = 1.0
+                for d in self.DIMENSIONS:
+                    if deltas[d] > 0:
+                        deltas[d] *= scale
+                self._daily_gain_used += min(avg_pos_delta, remaining_cap)
+
+            ceiling = 100.0 if self._dating_confirmed else 49.5
+            for dim in self.DIMENSIONS:
+                nxt = self._data.get(dim, 12.0) + deltas[dim]
+                self._data[dim] = max(0.0, min(ceiling, nxt))
+
             self._save()
-            return
+            return self.get_progression_state()
 
-        # Apply delta to all dimensions (with different weights)
-        weights = {
-            "relationship_temperature": 1.0,
-            "trust": 0.7,
-            "intimacy": 0.8,
-            "understanding": 0.6,
-        }
-        for dim in self.DIMENSIONS:
-            w = weights.get(dim, 1.0)
-            self._data[dim] = max(0.0, min(100.0, self._data.get(dim, 50) + delta * w))
-
-        self._save()
+    def apply_repair_bonus(
+        self,
+        trust_delta: float = 2.5,
+        understanding_delta: float = 2.5,
+    ) -> dict[str, Any]:
+        """Reward genuine conflict repair with trust & understanding growth (5.2)."""
+        with self._lock:
+            ceiling = 100.0 if self._dating_confirmed else 49.5
+            self._data["trust"] = max(
+                0.0,
+                min(ceiling, self._data.get("trust", 12.0) + max(0.0, float(trust_delta))),
+            )
+            self._data["understanding"] = max(
+                0.0,
+                min(ceiling, self._data.get("understanding", 12.0) + max(0.0, float(understanding_delta))),
+            )
+            self._save()
+            return self.get_progression_state()
 
     def get_summary(self) -> str:
         """Return human-readable relationship summary."""
         from .. import lang as _lang
         parts = []
-        labels = (
-            {
+        if _lang.is_chinese():
+            labels = {
                 "relationship_temperature": "温度",
                 "trust": "信任",
                 "intimacy": "亲密",
                 "understanding": "理解",
             }
-            if _lang.is_chinese()
-            else {
+        elif _lang.is_thai():
+            labels = {
+                "relationship_temperature": "ความอบอุ่น",
+                "trust": "ความไว้ใจ",
+                "intimacy": "ความสนิทใจ",
+                "understanding": "ความเข้าใจ",
+            }
+        else:
+            labels = {
                 "relationship_temperature": "Warmth",
                 "trust": "Trust",
                 "intimacy": "Intimacy",
                 "understanding": "Understanding",
             }
-        )
         for dim in self.DIMENSIONS:
-            val = int(self._data.get(dim, 50))
+            val = int(self._data.get(dim, 12))
             emoji = "🟢" if val >= 70 else ("🟡" if val >= 40 else "🔴")
             parts.append(f"{emoji} {labels.get(dim, dim)}: {val}/100")
         return " | ".join(parts)
@@ -491,7 +679,8 @@ class RelationshipStore:
 
     def update(self, data: dict[str, float]) -> None:
         """Bulk-update relationship dimensions."""
-        for k, v in data.items():
-            if k in self.DIMENSIONS:
-                self._data[k] = max(0.0, min(100.0, float(v)))
-        self._save()
+        with self._lock:
+            for k, v in data.items():
+                if k in self.DIMENSIONS:
+                    self._data[k] = max(0.0, min(100.0, float(v)))
+            self._save()

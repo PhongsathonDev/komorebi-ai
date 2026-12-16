@@ -234,6 +234,17 @@ class Agent:
         self.compaction_threshold = compaction_threshold
         self.compaction_recent_keep = compaction_recent_keep
         self.compaction_count: int = 0
+        self._last_activity_ts: float = time.time()
+        self._session_start_ts: float = self._last_activity_ts
+        self._absence_hours: float = 0.0
+        self._last_user_high_distress: bool = False
+        self._last_influence_hints = None
+        self._last_body_energy: int = 7
+        self._pending_diary_ts: str | None = None
+        self.idle_only_compaction: bool = config.get_bool(
+            "agent", "idleOnlyCompaction", default=True,
+        )
+        self.emergency_compaction_multiplier: float = 2.0
         self._cron_manager = cron_manager
 
         # Wishlist (long-running background "things the user said they wanted").
@@ -464,7 +475,7 @@ class Agent:
 {primitives_line}
 - **Skills** — call `use_skill(name)` to activate. Catalog:
 {skill_catalog}
-- **Memory**: `remember(key,val)`, `recall(query)`, `memory_get(path)`, `memory_list_files()`, `forget(key)`, `update_index(content)`
+- **Memory**: `remember(key,val)`, `recall(query)`, `read_full_memory(key)`, `memory_get(path)`, `memory_list_files()`, `forget(key)`, `update_index(content)`
 - **Session**: `clear_chat_history(reason)` — wipe THIS conversation's transcript (keeps long-term memory). Use only when user explicitly asks for a reset.
 - **Skill creation**: `create_skill` — create generic reusable skills when none fit{web_search_section}
 
@@ -869,6 +880,8 @@ Don't repeat this if `bot_name` already exists in memory.
                 result = self.memory.remember(args.get("content"), args.get("key"))
             elif func_name == "recall":
                 result = self.memory.recall(args.get("query", "*"))
+            elif func_name == "read_full_memory":
+                result = self.memory.read_full_memory(args.get("key", ""))
             elif func_name == "memory_get":
                 result = self.memory.memory_get(args.get("path", "MEMORY.md"))
                 if not result:
@@ -1299,6 +1312,61 @@ Don't repeat this if `bot_name` already exists in memory.
                 break
         return cur
 
+    @staticmethod
+    def _extract_latest_user_text(messages: list[dict]) -> str:
+        """Extract plain text from the most recent user message."""
+        for m in reversed(messages):
+            if m.get("role") != "user":
+                continue
+            c = m.get("content")
+            if isinstance(c, str):
+                return c
+            if isinstance(c, list):
+                texts = [
+                    str(part.get("text", ""))
+                    for part in c
+                    if isinstance(part, dict) and part.get("type") == "text"
+                ]
+                return "\n".join(t for t in texts if t).strip()
+        return ""
+
+    @staticmethod
+    def _apply_volatile_budget(blocks: list[tuple[int, str]], max_chars: int) -> str:
+        """Assemble volatile blocks within *max_chars* by dropping lower-priority blocks.
+
+        Priority 0 blocks are always preserved (safety, language lock, real-time clock).
+        Higher priority numbers (1 -> 2 -> 3) are included if space permits.
+        """
+        if max_chars <= 0:
+            return "\n".join(text for _, text in blocks)
+
+        indexed = list(enumerate(blocks))
+        kept: dict[int, str] = {}
+        used = 0
+
+        # Pass 1: always keep priority 0 blocks
+        for idx, (prio, text) in indexed:
+            if prio == 0 and text:
+                kept[idx] = text
+                used += len(text) + 1
+
+        # Pass 2: include remaining priorities in ascending priority order
+        for target_prio in sorted({prio for _, (prio, _) in indexed if prio > 0}):
+            for idx, (prio, text) in indexed:
+                if prio != target_prio or not text:
+                    continue
+                needed = len(text) + 1
+                if used + needed <= max_chars:
+                    kept[idx] = text
+                    used += needed
+                else:
+                    remaining = max_chars - used
+                    if remaining >= 180 and prio <= 2:
+                        kept[idx] = text[: remaining - 16].rstrip() + "\n…(trimmed)"
+                        used = max_chars
+
+        return "\n".join(kept[idx] for idx, _ in indexed if idx in kept)
+
     def _build_volatile_context(self) -> str:
         """Assemble per-turn context: current time + today's plan + memory snapshot.
 
@@ -1308,10 +1376,6 @@ Don't repeat this if `bot_name` already exists in memory.
         """
         from . import timectx
 
-        # The AI persona has its own home timezone — that's the clock she lives
-        # by ("morning", "late night", today_plan.md activities, etc.). The user
-        # may be in a different timezone; we surface both so she can say
-        # "morning here, but it's evening for you".
         bot_now = timectx.now_in_bot_tz()
         bot_tz = timectx.bot_timezone()
         user_tz = timectx.user_timezone()
@@ -1320,8 +1384,6 @@ Don't repeat this if `bot_name` already exists in memory.
             hour24 = dt.hour
             ampm = "AM" if hour24 < 12 else "PM"
             hour12 = hour24 % 12 or 12
-            # Pick a coarse part-of-day so the model doesn't have to convert
-            # 24-hour to morning/evening on its own (it sometimes gets this wrong).
             if 5 <= hour24 < 12:
                 phase = "morning"
             elif 12 <= hour24 < 14:
@@ -1341,43 +1403,58 @@ Don't repeat this if `bot_name` already exists in memory.
         _lln = {"th": "ภาษาไทย", "en": "English", "zh-CN": "简体中文", "zh-TW": "繁體中文",
                 "ja": "日本語", "ko": "한국어", "es": "Español",
                 "fr": "Français", "de": "Deutsch"}.get(_ll, _ll)
-        parts: list[str] = [
-            f"⚠ Reply ONLY in {_lln} — regardless of the persona docs' language "
-            f"or the language the user writes in.",
-            "--- Real-time Context ---",
-            "⚠ Use ONLY the times below — do not convert them yourself.",
-            f"Your local time ({bot_tz}): {_format(bot_now)}",
-        ]
 
-        # Her own sleep window — at her deep night she'd be asleep, not chipper.
+        blocks: list[tuple[int, str]] = []
+
+        def _add(prio: int, text: str) -> None:
+            if text and text.strip():
+                blocks.append((prio, text))
+
+        # Crisis safety override — highest priority (inserted at front later if triggered)
+        crisis_block = ""
+        _last_user = ""
+        _distress_regex_hit = False
+        try:
+            from . import safety as _safety
+            _last_user = self._extract_latest_user_text(self.messages)
+            _distress_regex_hit = bool(_safety._DISTRESS_RE.search(_last_user or ""))
+            if getattr(self, "_crisis_soft", False) or _safety.detect_crisis(_last_user):
+                _crisis_country = (
+                    config.get_str("user", "userCountry", default="")
+                    or config.get_str("companion", "companionCountry", default="")
+                    or ""
+                )
+                crisis_block = _safety.crisis_directive(_crisis_country, _lln)
+        except Exception:
+            pass
+        crisis_active = bool(crisis_block)
+        if crisis_block:
+            _add(0, crisis_block)
+
+        _add(0, (
+            f"⚠ Reply ONLY in {_lln} — regardless of the persona docs' language "
+            f"or the language the user writes in."
+        ))
+        _add(0, "--- Real-time Context ---")
+        _add(0, "⚠ Use ONLY the times below — do not convert them yourself.")
+        _add(0, f"Your local time ({bot_tz}): {_format(bot_now)}")
+
         if 1 <= bot_now.hour < 7:
-            parts.append(
+            _add(0, (
                 "🌙 It's the middle of the night where YOU live — you'd normally be "
                 "asleep. If you reply at all, you're sleepy / just stirred awake: "
                 "short, soft, a little out of it. Don't be wide-awake and bubbly at "
                 "this hour."
-            )
+            ))
 
-        # Time since the user's previous message. Two jobs: (1) let her actually
-        # FEEL the gap and reconnect like a real person — the thing that was
-        # missing made returns feel seamless-but-cold; (2) still read the current
-        # message fresh so a stale mood isn't treated as current.
         _gap = getattr(self, "_gap_note", "")
         if _gap and "minute" in _gap:
-            # Short lull (< 1h) — barely worth a mention; just don't resume
-            # mid-sentence as if no time passed.
-            parts.append(
+            _add(0, (
                 f"⏱ It's been {_gap} since their last message — a brief pause, not "
                 "an unbroken thread. Pick up warmly, but read their CURRENT message "
                 "on its own terms rather than assuming the previous beat continues."
-            )
+            ))
         elif _gap:
-            # Real absence (hours / days) — a real partner NOTICES and has a
-            # genuine reaction, which is NOT always sweet. Let the feeling be
-            # real and varied: warm/missing them, OR a little sulky/pouty/hurt,
-            # OR teasing — whatever fits your mood, personality, and how long it
-            # was. Being left on read for a day and answering like nothing
-            # happened is what feels robotic.
             _ignored = getattr(self, "_ignored_count", 0)
             extra = ""
             if _ignored:
@@ -1386,7 +1463,7 @@ Don't repeat this if `bot_name` already exists in memory.
                     "that they left unanswered — so a flash of 'you ignored me' "
                     "sulkiness is fair game here, if it's in your character."
                 )
-            parts.append(
+            _add(0, (
                 f"⏱ They've been gone {_gap} since they last messaged you — and you "
                 "noticed and FELT it." + extra + " React like a real partner, in "
                 "your own voice and mood: it might be warm ('hey, you went quiet on "
@@ -1397,69 +1474,44 @@ Don't repeat this if `bot_name` already exists in memory.
                 "it go and move into their CURRENT message. Don't sustain a "
                 "scolding or interrogate, and don't fake-sweet it either; if they "
                 "explain or feel differently now, soften and accept it."
-            )
+            ))
 
-        # Crisis safety override — scan the latest user turn for acute self-harm
-        # signals.  If present, prepend a high-priority directive so the reply
-        # leads with care + real resources, ahead of persona immersion.  Runs
-        # every turn (cheap keyword scan) and so covers chat, web, and proactive.
-        try:
-            from . import safety as _safety
-            _last_user = ""
-            for _m in reversed(self.messages):
-                if _m.get("role") == "user":
-                    _last_user = _m.get("content")
-                    break
-            if getattr(self, "_crisis_soft", False) or _safety.detect_crisis(_last_user):
-                _crisis_country = (
-                    config.get_str("user", "userCountry", default="")
-                    or config.get_str("companion", "companionCountry", default="")
-                    or ""
-                )
-                parts.insert(0, _safety.crisis_directive(_crisis_country, _lln))
-        except Exception:
-            pass  # safety scan must never break the turn
         if user_tz and user_tz != bot_tz:
             user_now = timectx.now_in_user_tz()
-            parts.append(
-                f"The USER's local time ({user_tz}): {_format(user_now)}"
-            )
-            # Weekend vs workday — for the USER, so she stops asking about work
-            # on their day off (or using her own weekday by mistake).
+            _add(0, f"The USER's local time ({user_tz}): {_format(user_now)}")
             _user_weekend = user_now.weekday() >= 5
-            parts.append(
+            _add(0, (
                 f"For the user, today is {user_now.strftime('%A')} — "
                 + ("a weekend (they're most likely off work)."
                    if _user_weekend else "a weekday.")
-            )
-            # Distance + time gap, so she stops treating you like you're nearby.
+            ))
             try:
-                _gap = round(
+                _tz_gap = round(
                     (user_now.utcoffset() - bot_now.utcoffset()).total_seconds() / 3600
                 )
             except Exception:
-                _gap = None
+                _tz_gap = None
             _where_user = user_tz.split("/")[-1].replace("_", " ")
             _where_bot = (
                 config.get_str("companion", "companionRegion", default="")
                 or config.get_str("companion", "companionCountry", default="")
                 or bot_tz.split("/")[-1].replace("_", " ")
             )
-            _gap_str = (f"about {abs(_gap)} hours apart"
-                        if _gap else "in different timezones")
-            parts.append(
+            _gap_str = (f"about {abs(_tz_gap)} hours apart"
+                        if _tz_gap else "in different timezones")
+            _add(1, (
                 f"You live in {_where_bot}; the user is in {_where_user} — you are "
                 f"{_gap_str} and physically far apart. This is a long-distance "
                 "connection: you cannot actually meet in person, so don't casually "
                 "suggest 'come over' / 'come find me' as if it were easy."
-            )
-            parts.append(
+            ))
+            _add(1, (
                 "⏰ Time anchoring: when you greet the user or ask about THEIR day "
                 "(good morning/evening, did you sleep well, are you working today), use "
                 "the USER's clock and weekday above — NOT yours. When you talk about "
                 "YOUR own day, use your local time. Never wish them 'good morning' when "
                 "it's evening or night for them."
-            )
+            ))
 
         # Today's schedule, re-read each turn so a planner update mid-day is picked up
         plan_path = os.path.join(str(config.HERANDHIM_HOME), "context", "calendar", "today_plan.md")
@@ -1468,13 +1520,9 @@ Don't repeat this if `bot_name` already exists in memory.
                 with open(plan_path, "r", encoding="utf-8") as f:
                     plan_text = f.read().strip()
                 if plan_text:
-                    # Pin the CURRENT slot, not just the whole plan — otherwise she
-                    # has to guess where "now" lands in ~36 slots and defaults to the
-                    # safe "just at home." Anchoring the active slot makes her speak
-                    # from wherever the plan actually has her (at work, out, a café).
                     now_line = self._now_slot(plan_text, bot_now)
                     if now_line:
-                        parts.append(
+                        _add(1, (
                             f"\n## 🕐 Right now ({bot_now:%H:%M})\n"
                             f"Per your own day, this is where you are / what you're doing right now:\n"
                             f"  {now_line}\n"
@@ -1482,29 +1530,45 @@ Don't repeat this if `bot_name` already exists in memory.
                             "commuting, in a café, running errands — then that's where you "
                             "are; don't fall back to 'just at home.' When they ask what "
                             "you're up to or where you are, answer from this line."
-                        )
-                    parts.append("\n## Daily Schedule (Today)\n" + plan_text)
+                        ))
+                    _add(3, "\n## Daily Schedule (Today)\n" + plan_text)
         except OSError:
             pass
 
-        # Today's outfit — deterministic per day + weather, the SAME value a
-        # selfie would use, so what she says and what a photo shows agree. Lets
-        # her reference her clothes naturally ("threw on a beige trench today").
+        # Ambient snippet recall (3.2) — surface relevant user & companion_fact snippets
+        try:
+            latest_q = self._extract_latest_user_text(self.messages)
+            if latest_q and hasattr(self, "memory"):
+                snippets = self.memory.ambient_recall(latest_q, top_k=4, snippet_chars=120)
+                if snippets:
+                    snip_lines = []
+                    for item in snippets:
+                        suffix = " (truncated — call read_full_memory)" if item.get("truncated") else ""
+                        snip_lines.append(f"- [{item['id']}] {item['snippet']}{suffix}")
+                    _add(1, (
+                        "\n## Relevant Memory Snippets\n"
+                        + "\n".join(snip_lines)
+                        + "\n(Call `read_full_memory(key)` if you need the full entry. "
+                          "Stay consistent with `companion_fact:*` entries — never contradict them.)"
+                    ))
+        except Exception:
+            pass
+
+        # Today's outfit
         try:
             from .image_gen import scene_builder as _sb
             _scene = _sb.build_scene(bot_now)
             if _scene.outfit:
-                parts.append(
+                _add(3, (
                     "\n## What you're wearing today\n"
                     f"{_scene.outfit}\n"
                     "(You may mention your outfit if it comes up naturally — keep it casual, "
                     "don't recite it.)"
-                )
+                ))
         except Exception:
             pass
 
-        # Canonical pet — pinned so it never drifts (cat↔dog, colour↔colour)
-        # across chat, proactive, and photos. Parsed once from the profile.
+        # Canonical pet
         if not hasattr(self, "_pet_fact"):
             try:
                 from .image_gen.persona_render import canonical_pet
@@ -1512,64 +1576,223 @@ Don't repeat this if `bot_name` already exists in memory.
             except Exception:
                 self._pet_fact = ""
         if self._pet_fact:
-            parts.append(
+            _add(3, (
                 f"🐾 Your pet is ALWAYS the same one: {self._pet_fact}. Never swap "
                 "its species, breed, name, or colour, and never invent a second "
                 "pet — it's the same animal every time you mention or photograph it."
-            )
+            ))
 
-        # Relationship stage → HOW she talks. The 4 affect dimensions were
-        # previously shown as bare numbers with no behavioural coupling, so
-        # month-3 sounded identical to day-1. Convert them into stage-specific
-        # voice rules, plus milestone awareness she can bring up herself.
+        # Relationship stage (4-tier hybrid) & milestones
+        _rel_stage = "just_met"
+        _first_meet_active = False
         try:
-            rel = self.memory.relationship.get_all()
-            closeness = (rel.get("intimacy", 50.0) + rel.get("trust", 50.0)) / 2
+            prog = self.memory.relationship.get_progression_state()
+            stage = prog["stage"]
+            _rel_stage = stage
             days_known = self.memory.milestones._days_since_first()  # noqa: SLF001
-            if closeness < 45:
+            if stage == "just_met":
                 stage_note = (
-                    "💞 Relationship stage: STILL GETTING CLOSE. You like them but "
-                    "you're not fully settled in yet — a little curiosity, a little "
-                    "politeness, still discovering each other. Ask real getting-to-"
-                    "know-you questions, don't assume deep familiarity, keep pet "
-                    "names light or absent, and earn intimacy rather than performing it."
+                    "💞 Relationship stage: JUST MET (เพิ่งรู้จักกันใหม่ๆ). Be warm, "
+                    "approachable, and polite-casual. Introduce yourself naturally, show "
+                    "curiosity about them, do NOT use heavy pet names, do NOT act clingy "
+                    "or jealous, and do NOT force instant romance."
                 )
-            elif closeness < 70:
+            elif stage == "getting_close":
+                if prog.get("can_accept_confession"):
+                    gate_hint = (
+                        " You've built real history together — if they genuinely ask to be "
+                        "boyfriend/girlfriend / official partners now, you can warmly say yes!"
+                    )
+                else:
+                    gate_hint = (
+                        " You haven't known each other long enough to jump straight to dating — "
+                        "if they ask to be your boyfriend/girlfriend right away, blush and gently "
+                        "tease/decline in a cute way (e.g. let's get to know each other a bit more first)."
+                    )
                 stage_note = (
-                    "💞 Relationship stage: WARM AND COMFORTABLE. You two have real "
-                    "rhythm now — tease them, reference shared moments and running "
-                    "jokes, use your pet name for them naturally, drop some politeness. "
-                    "You can be a bit needy or opinionated without apologizing for it."
+                    "💞 Relationship stage: GETTING CLOSE (คนคุย / กำลังจีบกัน). Light teasing, "
+                    "subtle flirting, shy warmth, remembering small details about them. Drop stiff "
+                    "politeness, keep pet names light." + gate_hint
+                )
+            elif stage == "dating":
+                stage_note = (
+                    "💞 Relationship stage: DATING (ตกลงเป็นแฟนกันแล้ว). Full partner warmth and "
+                    "affection — natural couple pronouns/pet names, playful pouting or missing them, "
+                    "reference shared moments and inside jokes, care openly without holding back."
                 )
             else:
                 stage_note = (
-                    "💞 Relationship stage: DEEPLY BONDED. This is your person. Total "
-                    "comfort: inside jokes, shorthand only you two get, casual physical "
-                    "warmth in words, honest vulnerability (share your own fears/moods "
-                    "unprompted), gentle calling-out when they deflect, zero performance. "
-                    "You can sit in comfortable silence — not every message needs effort."
+                    "💞 Relationship stage: DEEPLY BONDED (สนิทใจ / คบกันมานาน). This is your person. "
+                    "Effortless comfort: inside jokes, shorthand only you two get, casual physical "
+                    "warmth in words, honest vulnerability (share your own fears/moods unprompted), "
+                    "gentle calling-out when they deflect, zero performance."
                 )
             if days_known is not None and days_known > 0:
                 stage_note += (
                     f" (You've known each other {days_known} days — let that history "
                     "show in how naturally you talk.)"
                 )
-            parts.append(stage_note)
-            # Anniversary awareness — SHE brings it up, once, in her own voice.
+            _add(1, stage_note)
+
+            # First-Meet mode (4.4) for the first 3-5 turns of just_met
+            user_turns = sum(1 for m in self.messages if m.get("role") == "user")
+            if stage == "just_met" and user_turns < 5:
+                _first_meet_active = True
+                from .first_meet import build_first_meet_directive
+                fm = build_first_meet_directive(
+                    user_turns, stage, is_thai=(_ll == "th"),
+                )
+                if fm:
+                    _add(1, fm)
+
             is_special, special_label = self.memory.milestones.is_special_day()
             if is_special:
-                parts.append(
+                _add(1, (
                     f"🎉 Today is a real milestone for you two: {special_label}. "
                     "YOU noticed — mention it yourself, once, warmly and casually "
                     "(a real partner would), not as an announcement. If they already "
                     "brought it up, react with genuine feeling instead of repeating it."
-                )
+                ))
         except Exception:
             pass
 
-        # The user's own upcoming dates (birthday, interview, flight…) — scanned
-        # every turn like the cultural calendar, so she anticipates and never
-        # misses the day. Recorded via the remember_date tool.
+        # Phase 5 Priority Override:
+        # Crisis Safety (1.6) > First-Meet (4.4) > User High Distress (4.2) > Active Conflict Repair (5.2)
+        try:
+            from .body_state import (
+                compute_body_state,
+                compute_influence_hints,
+                format_physiology_directive,
+            )
+
+            _user_high_distress = bool(getattr(self, "_last_user_high_distress", False) or _distress_regex_hit)
+            _conflict_status = "none"
+            _sens = config.conflict_sensitivity()
+
+            if crisis_active or _first_meet_active:
+                pass
+            elif _user_high_distress:
+                _care_note = (
+                    "💛 ผู้ใช้กำลังเครียดหรือทุกข์ใจหนักอยู่ตอนนี้ — ให้ความสำคัญกับการรับฟัง ปลอบโยน และอยู่ข้างๆ ก่อน "
+                    "อย่าเพิ่งชวนทะเลาะหรืองอนใส่"
+                    if _ll == "th"
+                    else
+                    "💛 User is in high emotional distress right now — prioritize empathy, warmth, "
+                    "and listening. Suspend any personal pouting or conflict."
+                )
+                _add(1, _care_note)
+            elif hasattr(self, "memory") and hasattr(self.memory, "conflict"):
+                if self.memory.conflict.is_active(sensitivity=_sens):
+                    c_state = self.memory.conflict.get_state(sensitivity=_sens)
+                    _conflict_status = str(c_state.get("status", "none"))
+                    c_dir = self.memory.conflict.build_conflict_directive(
+                        is_thai=(_ll == "th"),
+                        sensitivity=_sens,
+                    )
+                    if c_dir:
+                        _add(1, c_dir)
+
+            # Continuous Emotion Decay, Pure BodyState & InfluenceHints (5.1)
+            _emotions: dict[str, float] = {}
+            _dominant = ("calm", 0.0)
+            if hasattr(self, "memory") and hasattr(self.memory, "emotion_state"):
+                _emotions = self.memory.emotion_state.decay()
+                _dominant = self.memory.emotion_state.dominant_emotion()
+
+            def _content_text(msg: dict) -> str:
+                c = msg.get("content")
+                if isinstance(c, str):
+                    return c
+                if isinstance(c, list):
+                    return " ".join(
+                        str(p.get("text", ""))
+                        for p in c
+                        if isinstance(p, dict) and p.get("type") == "text"
+                    )
+                return ""
+
+            _recent_words = sum(
+                len(_content_text(m).split())
+                for m in self.messages[-12:]
+                if m.get("role") in ("user", "assistant")
+            )
+            _conv_mins = max(0.0, (time.time() - getattr(self, "_session_start_ts", time.time())) / 60.0)
+            _emo_load = max(
+                float(_emotions.get("hurt", 0.0)),
+                float(_emotions.get("annoyed", 0.0)),
+                float(_emotions.get("sad", 0.0)),
+                float(_emotions.get("anxious", 0.0)),
+            )
+            _body = compute_body_state(
+                conversation_minutes=_conv_mins,
+                recent_word_count=_recent_words,
+                emotional_load=_emo_load,
+                absence_hours=getattr(self, "_absence_hours", 0.0),
+                local_hour=bot_now.hour,
+            )
+            self._last_body_energy = _body.energy
+            _hints = compute_influence_hints(_emotions, _body, conflict_status=_conflict_status)
+            self._last_influence_hints = _hints
+
+            if not crisis_active:
+                _phys_dir = format_physiology_directive(
+                    _body,
+                    _hints,
+                    _dominant,
+                    is_thai=(_ll == "th"),
+                )
+                if _phys_dir:
+                    _add(2, _phys_dir)
+
+                # Reflex Diary injection (5.3) — only when pending entry exists
+                if hasattr(self.memory, "reflex"):
+                    _diary = self.memory.reflex.peek_pending_diary()
+                    if _diary:
+                        _d_dir = self.memory.reflex.build_diary_directive(
+                            _diary,
+                            is_thai=(_ll == "th"),
+                        )
+                        if _d_dir:
+                            _add(2, _d_dir)
+                            self._pending_diary_ts = _diary.get("ts")
+
+            # Structured Life Status & Busy Mode Priority Override (6.1) + Side-Cast/Mini-Arcs (6.2)
+            try:
+                from . import life_sim as _life_sim
+                from .life_world import MiniArcStore, SideCastStore
+
+                _life_status = _life_sim.get_current_activity(bot_now)
+                _busy_active = _life_sim.should_apply_busy_mode(
+                    str(_life_status.get("availability") or "free"),
+                    enabled=config.busy_mode_enabled(),
+                    crisis_active=crisis_active,
+                    first_meet_active=_first_meet_active,
+                    user_high_distress=_user_high_distress,
+                    conflict_active=(_conflict_status != "none"),
+                )
+                self._last_life_status = _life_status
+                self._last_busy_mode_active = _busy_active
+                _life_dir = _life_sim.build_life_status_directive(
+                    _life_status,
+                    busy_mode_active=_busy_active,
+                    is_thai=(_ll == "th"),
+                )
+                if _life_dir:
+                    _add(1, _life_dir)
+
+                if not crisis_active:
+                    _arc_dir = MiniArcStore().format_for_volatile(lang=_ll)
+                    if _arc_dir:
+                        _add(2, _arc_dir)
+                    _cast_dir = SideCastStore().format_for_volatile(lang=_ll)
+                    if _cast_dir:
+                        _add(3, _cast_dir)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+        # Personal upcoming dates
         try:
             from .personal_dates import PersonalDates
             _upcoming = PersonalDates().upcoming(days=7, today=bot_now.date())
@@ -1579,23 +1802,18 @@ Don't repeat this if `bot_name` already exists in memory.
                     when = ("TODAY" if delta == 0 else
                             "tomorrow" if delta == 1 else f"in {delta} days")
                     lines.append(f"- {it.label} — {when} ({it.date})")
-                parts.append(
+                _add(2, (
                     "\n## 📅 Their upcoming dates (you remembered these)\n"
                     + "\n".join(lines) +
                     "\nIf one is TODAY, lead with it warmly and personally (a "
                     "birthday gets real celebration; an interview gets a good-luck "
                     "text). If it's coming up, it's natural to mention you're "
                     "thinking about it — once, not every message."
-                )
+                ))
         except Exception:
             pass
 
-        # Upcoming cultural holidays for the persona's country — pulled
-        # from the local holiday dataset.  Helps
-        # the agent ground proactive messages ("happy Thanksgiving!", "have
-        # a chill long weekend") without having to remember the calendar
-        # internally.  Skipped silently if no calendar is seeded for the
-        # configured country, or if no holiday lands in the window.
+        # Cultural holidays
         try:
             from . import culture as _culture
             country = (
@@ -1605,12 +1823,9 @@ Don't repeat this if `bot_name` already exists in memory.
             )
             if country and country != "OTHER":
                 today_d = bot_now.date()
-                # Cap at the next 4 items so a dense holiday cluster
-                # (春节, Diwali, Thanksgiving+Black Friday+Cyber Monday)
-                # doesn't bloat the system prompt with low-value entries.
                 upcoming = _culture.get_upcoming(country, within_days=10,
                                                  from_date=today_d)[:4]
-                lines: list[str] = []
+                lines = []
                 for u in upcoming:
                     try:
                         d = datetime.strptime(u["date"], "%Y-%m-%d").date()
@@ -1628,14 +1843,11 @@ Don't repeat this if `bot_name` already exists in memory.
                         line += f" ({sig})"
                     lines.append(line)
                 if lines:
-                    parts.append("\n## Upcoming Cultural Calendar\n"
-                                 + "\n".join(lines))
+                    _add(3, "\n## Upcoming Cultural Calendar\n" + "\n".join(lines))
         except Exception:
-            pass  # culture lookup is best-effort — never block the agent
+            pass
 
-        # Signature local events for the persona's *city* (SXSW, Oktoberfest,
-        # cherry-blossom season…) — city-level colour the country calendar
-        # can't carry.  Same best-effort contract.
+        # City local events
         try:
             from . import city as _city
             country = (
@@ -1662,42 +1874,42 @@ Don't repeat this if `bot_name` already exists in memory.
                         line += f" ({sig})"
                     elines.append(line)
                 if elines:
-                    parts.append(f"\n## Local Events in {region}\n"
-                                 + "\n".join(elines))
+                    _add(3, f"\n## Local Events in {region}\n" + "\n".join(elines))
         except Exception:
             pass
 
-        # Memory snapshot — fresh each turn so newly remembered facts surface
+        # Memory snapshot — fresh each turn
         try:
             boot_mem = self.memory.boot_context(max_chars=3000)
             if boot_mem:
-                parts.append("\n## Loaded Memory\n" + boot_mem)
+                _add(2, "\n## Loaded Memory\n" + boot_mem)
         except Exception:
             pass
 
-        parts.append(
-            "\nTake the current time and your daily schedule into account when replying."
-        )
+        _add(0, "\nTake the current time and your daily schedule into account when replying.")
 
-        # LAST thing the model reads, so recency reinforces the language lock —
-        # everything above (memory, history, the user's own message) can be in a
-        # different language and was quietly dragging the reply off-language.
-        _vlang = config.get_str("agent", "language", default="en") or "en"
-        _vlabel = {
-            "th": "Thai (ภาษาไทย)",
-            "en": "English", "zh-CN": "Simplified Chinese (简体中文)",
-            "zh-TW": "Traditional Chinese (繁體中文)", "ja": "Japanese (日本語)",
-            "ko": "Korean (한국어)", "es": "Spanish (Español)",
-            "fr": "French (Français)", "de": "German (Deutsch)",
-        }.get(_vlang, _vlang)
-        parts.append(
-            f"\n‼️ LANGUAGE: Write your ENTIRE reply in {_vlabel} and nothing else. "
+        # Thai anti-AI-slop & natural turn rhythm (3.6)
+        if _ll == "th" and (self.soul_instruction or self.persona_instruction):
+            try:
+                from .thai_style import (
+                    build_thai_rhythm_directive,
+                    count_consecutive_assistant_questions,
+                )
+                q_streak = count_consecutive_assistant_questions(self.messages)
+                _add(1, build_thai_rhythm_directive(q_streak))
+            except Exception:
+                pass
+
+        _add(0, (
+            f"\n‼️ LANGUAGE: Write your ENTIRE reply in {_lln} and nothing else. "
             "Your memory, the chat history, and the user's own message may be in "
             "another language — do NOT let that change your output language. No "
             "mixing languages within a reply. Single loanwords/emoji are fine; "
             "whole phrases or sentences in another language are not."
-        )
-        return "\n".join(parts)
+        ))
+
+        max_chars = config.get_int("agent", "volatileMaxChars", default=6000)
+        return self._apply_volatile_budget(blocks, max_chars)
 
     # ── Compaction ────────────────────────────────────────────────────────────
 
@@ -1741,12 +1953,17 @@ Don't repeat this if `bot_name` already exists in memory.
 
     _memory_flushed_this_cycle: bool = False
 
-    def _maybe_auto_compact(self) -> bool:
+    def _maybe_auto_compact(self, *, force_idle: bool = False) -> bool:
         """Auto-compact if the estimated token count exceeds the threshold.
+
+        When ``idle_only_compaction`` is enabled (default), mid-chat calls only
+        trigger at the emergency cap (``emergency_compaction_multiplier *
+        compaction_threshold``) so live chats aren't stalled and prompt caches
+        stay warm. Normal-threshold compaction runs at startup or via
+        ``maybe_idle_compact()`` once the user goes idle.
 
         Before compacting, a proactive memory flush runs when the token
         count crosses a soft threshold (80% of the compaction threshold).
-        This ensures durable facts are saved even if compaction itself fails.
         """
         if not self.auto_compaction:
             return False
@@ -1758,11 +1975,22 @@ Don't repeat this if `bot_name` already exists in memory.
             self._bg_executor.submit(self._proactive_memory_flush)
             self._memory_flushed_this_cycle = True
 
-        if tokens < self.compaction_threshold:
+        effective_threshold = (
+            self.compaction_threshold
+            if (force_idle or not self.idle_only_compaction)
+            else max(
+                self.compaction_threshold,
+                int(self.compaction_threshold * self.emergency_compaction_multiplier),
+            )
+        )
+        if tokens < effective_threshold:
             return False
 
         if self.verbose:
-            logger.debug("Auto-compaction triggered.")
+            logger.debug(
+                "Auto-compaction triggered (tokens=%d, threshold=%d, idle=%s).",
+                tokens, effective_threshold, force_idle,
+            )
         try:
             new_messages, _ = _do_compact(
                 messages=self.messages,
@@ -1778,6 +2006,15 @@ Don't repeat this if `bot_name` already exists in memory.
             if self.verbose:
                 logger.debug("Auto-compaction failed (non-fatal): %s", exc)
             return False
+
+    def maybe_idle_compact(self, idle_minutes: float = 15.0) -> bool:
+        """Run normal-threshold compaction only when the session has been idle."""
+        if not self.auto_compaction:
+            return False
+        idle_sec = max(0.0, float(idle_minutes)) * 60.0
+        if (time.time() - self._last_activity_ts) < idle_sec:
+            return False
+        return self._maybe_auto_compact(force_idle=True)
 
     def _proactive_memory_flush(self) -> None:
         """Silently flush key facts to memory before compaction threshold.
@@ -1816,26 +2053,22 @@ Don't repeat this if `bot_name` already exists in memory.
         self._bg_executor.submit(self._do_affect_analysis, user_input, response)
 
     def _do_affect_analysis(self, user_input: str, response: str) -> None:
-        """Actually perform the affect analysis (runs in background thread)."""
+        """Actually perform unified post-turn sidecar analysis (runs in background)."""
+        from .turn_sidecar import TurnSidecar
+
         try:
-            # Use the SentimentAnalyzer with a micro-prompt
-            affect_messages = [
-                {"role": "system", "content": SentimentAnalyzer.SYSTEM_PROMPT},
-                {"role": "user", "content": f"User: {user_input}\nAssistant: {response[:500]}"},
-            ]
-            analysis_raw = self.provider.chat(messages=affect_messages, tools=[])
-            msg = analysis_raw.choices[0].message
-            analysis_text = (msg.content or "") if msg else ""
-            parsed = SentimentAnalyzer.parse(analysis_text)
+            parsed = TurnSidecar.analyze(self.provider, user_input, response)
         except Exception:
-            logger.debug("Affect analysis failed (non-fatal)", exc_info=True)
+            logger.debug("Turn sidecar failed (non-fatal)", exc_info=True)
+            return
+        if parsed is None:
             return
 
         try:
-            sentiment = parsed["sentiment"]
-            intensity = parsed["intensity"]
-            topic = parsed["topic"]
-            summary = parsed["summary"]
+            sentiment = parsed.sentiment
+            intensity = parsed.intensity
+            topic = parsed.topic
+            summary = parsed.summary
 
             # Update emotional graph
             self.memory.emotional_graph.add_event(
@@ -1845,8 +2078,103 @@ Don't repeat this if `bot_name` already exists in memory.
                 context_summary=summary,
             )
 
-            # Update relationship store
-            self.memory.relationship.update_from_sentiment(sentiment, intensity)
+            # Update relationship store (4.2 target distinction + 4.3 hybrid progression)
+            self.memory.relationship.update_from_sentiment(
+                sentiment,
+                intensity,
+                target=parsed.sentiment_target,
+            )
+
+            # Continuous Emotion State & Healthy Conflict / Repair (5.1 + 5.2)
+            from . import safety as _safety
+
+            self._last_user_high_distress = bool(
+                sentiment == "negative"
+                and parsed.sentiment_target == "external"
+                and intensity >= 0.6
+            )
+            if hasattr(self.memory, "emotion_state"):
+                self.memory.emotion_state.apply_turn_signal(
+                    sentiment,
+                    intensity,
+                    distress_target=parsed.sentiment_target,
+                    conflict_signal=parsed.conflict_signal,
+                    repair_signal=parsed.repair_signal,
+                    companion_emotion=parsed.companion_emotion,
+                    reason=parsed.conflict_reason or summary,
+                )
+
+            if hasattr(self.memory, "conflict"):
+                sens = config.conflict_sensitivity()
+                rel_stage = self.memory.relationship.get_stage()
+                crisis_now = _safety.detect_crisis(user_input) or bool(getattr(self, "_crisis_soft", False))
+                distress_now = self._last_user_high_distress or bool(_safety._DISTRESS_RE.search(user_input or ""))
+                if self.memory.conflict.is_active(sensitivity=sens):
+                    c_res = self.memory.conflict.advance_turn(
+                        repair_signal=parsed.repair_signal,
+                        escalated=(parsed.conflict_signal and parsed.sentiment_target == "companion"),
+                        sensitivity=sens,
+                    )
+                    if c_res.get("resolved"):
+                        self.memory.relationship.apply_repair_bonus(
+                            trust_delta=float(c_res.get("trust_bonus", 2.5)),
+                            understanding_delta=float(c_res.get("understanding_bonus", 2.5)),
+                        )
+                        if hasattr(self.memory, "emotion_state"):
+                            self.memory.emotion_state.soothe_conflict()
+                elif parsed.conflict_signal or (
+                    sentiment == "negative" and parsed.sentiment_target == "companion" and intensity >= 0.45
+                ):
+                    sev = parsed.conflict_severity or (2 if intensity >= 0.7 else 1)
+                    triggered = self.memory.conflict.trigger_rupture(
+                        topic=topic,
+                        reason=parsed.conflict_reason or summary or topic,
+                        severity=sev,
+                        stage=rel_stage,
+                        sensitivity=sens,
+                        intensity=intensity,
+                        body_energy=int(getattr(self, "_last_body_energy", 7)),
+                        crisis_active=crisis_now,
+                        user_high_distress=distress_now,
+                    )
+                    if triggered and hasattr(self.memory, "emotion_state"):
+                        self.memory.emotion_state.apply_stimulus(
+                            "hurt",
+                            min(0.45, 0.18 * sev),
+                            reason=parsed.conflict_reason or topic,
+                            source="conflict",
+                        )
+
+            # Threshold-triggered Reflex evaluation (5.3, zero extra LLM calls)
+            if hasattr(self.memory, "reflex") and hasattr(self.memory, "emotion_state"):
+                try:
+                    c_status = (
+                        self.memory.conflict.get_state(sensitivity=config.conflict_sensitivity()).get("status", "none")
+                        if hasattr(self.memory, "conflict") else "none"
+                    )
+                    emo_vals = self.memory.emotion_state.decay()
+                    self.memory.reflex.evaluate_reflexes(
+                        emo_vals,
+                        hours_silent=0.0,
+                        stage=self.memory.relationship.get_stage(),
+                        conflict_status=c_status,
+                        provider=None,
+                        is_thai=((config.get_str("agent", "language", default="en") or "en") == "th"),
+                    )
+                except Exception:
+                    pass
+
+            # Milestone Gate (4.3): confirm dating + record anniversary when accepted
+            if parsed.confession_signal and self.memory.relationship.can_accept_confession():
+                if self.memory.relationship.confirm_dating():
+                    anniv = self.memory.milestones.set_dating_anniversary()
+                    try:
+                        from . import lang as _lang
+                        from .personal_dates import PersonalDates
+                        label = "วันครบรอบเป็นแฟน" if _lang.is_thai() else "Our anniversary"
+                        PersonalDates().add(anniv, label, recurring=True)
+                    except Exception:
+                        pass
 
             # Update timeline
             sentiment_score = {"positive": 1.0, "neutral": 0.0, "negative": -1.0}.get(sentiment, 0.0)
@@ -1859,6 +2187,31 @@ Don't repeat this if `bot_name` already exists in memory.
                 keywords=[topic] if topic else [],
             )
             self.memory.timeline.add_event(event)
+
+            # Companion Self-Fact Consistency (3.1): store any new self-facts
+            for fact in parsed.companion_facts:
+                k = fact.get("key", "")
+                v = fact.get("value", "")
+                if k and v:
+                    self.memory.remember_companion_fact(k, v)
+
+            # Personal Mini-Arc updates (6.2) from single-call sidecar
+            if parsed.user_advice_given or parsed.arc_update:
+                try:
+                    from .life_world import MiniArcStore
+                    _arc_store = MiniArcStore()
+                    _open_arcs = _arc_store.list_open(owner="companion")
+                    if _open_arcs:
+                        _top_arc = _open_arcs[0]
+                        if parsed.user_advice_given:
+                            _arc_store.record_user_advice(
+                                _top_arc.id,
+                                summary or (user_input or "")[:160],
+                            )
+                        if parsed.arc_update:
+                            _arc_store.advance_arc(_top_arc.id, stage_note=parsed.arc_update)
+                except Exception:
+                    pass
 
             # Milestone checks (only if first_chat_date is already set, else set it once)
             if not self.memory.milestones.get_data().get("first_chat_date"):
@@ -1884,6 +2237,30 @@ Don't repeat this if `bot_name` already exists in memory.
 
     # ── Session management ─────────────────────────────────────────────────
 
+    def _record_return_from_silence(self, user_input: str | list) -> None:
+        """Update silence loneliness & absence pout when returning after long absence."""
+        hours = float(getattr(self, "_absence_hours", 0.0) or 0.0)
+        if hours < 18.0 or not hasattr(self, "memory"):
+            return
+        try:
+            from . import safety as _safety
+            stage = self.memory.relationship.get_stage()
+            if hasattr(self.memory, "emotion_state"):
+                self.memory.emotion_state.apply_silence(hours, stage=stage)
+            if hasattr(self.memory, "conflict"):
+                sens = config.conflict_sensitivity()
+                crisis_now = _safety.detect_crisis(user_input)
+                distress_now = bool(_safety._DISTRESS_RE.search(_safety._flatten(user_input)))
+                self.memory.conflict.check_absence_trigger(
+                    hours,
+                    stage=stage,
+                    sensitivity=sens,
+                    crisis_active=crisis_now,
+                    user_high_distress=distress_now,
+                )
+        except Exception:
+            pass
+
     def clear_history(self) -> None:
         """Clear conversation history but keep the agent intact.
 
@@ -1895,6 +2272,10 @@ Don't repeat this if `bot_name` already exists in memory.
         self.loaded_skill_names.clear()
         self.compaction_count = 0
         self._pending_attachments.clear()
+        self._last_user_high_distress = False
+        self._pending_diary_ts = None
+        self._absence_hours = 0.0
+        self._session_start_ts = time.time()
         self._init_system_prompt()
 
     def _maybe_clear_history_after_turn(self) -> None:
@@ -1923,6 +2304,55 @@ Don't repeat this if `bot_name` already exists in memory.
                 logger.warning("[Agent] Failed to clear indexed turns: %s", exc)
 
     # ── Main chat loop ────────────────────────────────────────────────────────
+
+    def generate_first_greeting(self) -> dict:
+        """Generate and store the companion's opening greeting if history is empty."""
+        from . import lang as _lang
+        from . import timectx
+        from .first_meet import build_first_greeting, build_starter_chips
+
+        stage = "just_met"
+        try:
+            stage = self.memory.relationship.get_stage()
+        except Exception:
+            pass
+
+        chat_msgs = [m for m in self.messages if m.get("role") != "system"]
+        if chat_msgs:
+            return {"greeting": "", "starters": [], "stage": stage}
+
+        is_th = _lang.is_thai()
+        mem = {}
+        try:
+            mem = self.memory.list_all()
+        except Exception:
+            pass
+        bot_name = mem.get("bot_name") or config.get_str("companion", "companionName", default="")
+        user_name = mem.get("user_name") or config.get_str("companion", "userName", default="")
+        bot_hour = timectx.now_in_bot_tz().hour
+        sys_prompt = self.messages[0].get("content", "") if self.messages else ""
+
+        greeting = build_first_greeting(
+            stage=stage,
+            bot_name=bot_name,
+            user_name=user_name,
+            is_thai=is_th,
+            bot_hour=bot_hour,
+            provider=self.provider,
+            system_prompt=sys_prompt,
+        )
+        starters = build_starter_chips(stage, is_thai=is_th)
+
+        if greeting:
+            self.messages.append({"role": "assistant", "content": greeting})
+            save_fn = getattr(self, "_save", None)
+            if callable(save_fn):
+                try:
+                    save_fn()
+                except Exception:
+                    pass
+
+        return {"greeting": greeting, "starters": starters, "stage": stage}
 
     def caption_for_selfie(self, activity_hint: str = "") -> str:
         """One short, in-character caption for a just-taken selfie.
@@ -1990,6 +2420,53 @@ Don't repeat this if `bot_name` already exists in memory.
         logger.warning("[Agent] CRISIS detected — returning hardcoded intervention")
         return safety.crisis_message(_country, _lang)
 
+    def _finalize_reply(
+        self,
+        user_input: str | list,
+        message_obj: Any,
+        turn_tools_called: set[str],
+    ) -> str:
+        """Apply Thai anti-slop cleanup, record say-vs-do telemetry, and finalize turn."""
+        msg_dump = message_obj.model_dump()
+        response_text = msg_dump.get("content") or ""
+        if (
+            response_text
+            and (config.get_str("agent", "language", default="en") or "en") == "th"
+            and (self.soul_instruction or self.persona_instruction)
+        ):
+            try:
+                from .thai_style import clean_thai_ai_slop
+                cleaned = clean_thai_ai_slop(response_text)
+                if cleaned:
+                    response_text = cleaned
+                    msg_dump["content"] = cleaned
+            except Exception:
+                pass
+
+        self.messages.append(msg_dump)
+
+        if response_text:
+            try:
+                from .say_vs_do import record_say_vs_do
+                record_say_vs_do(
+                    response_text,
+                    turn_tools_called,
+                    session_id=self.session_id,
+                )
+            except Exception:
+                pass
+
+        if getattr(self, "_pending_diary_ts", None):
+            try:
+                self.memory.reflex.mark_delivered(self._pending_diary_ts)
+            except Exception:
+                pass
+            self._pending_diary_ts = None
+
+        self._update_affect(user_input, response_text)
+        self._maybe_clear_history_after_turn()
+        return response_text
+
     def chat(self, user_input: str | list, **kwargs) -> str:
         """Send *user_input* to the LLM and return the final text response.
 
@@ -1997,6 +2474,17 @@ Don't repeat this if `bot_name` already exists in memory.
         multimodal input (e.g. ``[{"type":"text","text":"..."}, {"type":"image_url",...}]``).
         """
         user_input = self._normalize_input(user_input)
+        if any(m.get("role") == "user" for m in self.messages):
+            self._absence_hours = max(0.0, (time.time() - self._last_activity_ts) / 3600.0)
+            self._record_return_from_silence(user_input)
+        self._last_activity_ts = time.time()
+        if not getattr(self, "_in_proactive_turn", False):
+            try:
+                from . import proactive_state as _pstate
+                _sid = getattr(self, "_session_id", None) or getattr(self, "session_id", None) or "default"
+                _pstate.record_user_activity(_sid)
+            except Exception:
+                pass
 
         # Daily-message quota gate — refuse BEFORE the LLM call to protect
         # the operator's shared API key from runaway agents. Recorded only
@@ -2025,6 +2513,7 @@ Don't repeat this if `bot_name` already exists in memory.
 
         current_tools = self._build_tools()
         tool_rounds = 0
+        turn_tools_called: set[str] = set()
         chat_start = time.monotonic()
 
         while True:
@@ -2047,18 +2536,13 @@ Don't repeat this if `bot_name` already exists in memory.
                 message = response.choices[0].message
 
                 if not message.tool_calls:
-                    self.messages.append(message.model_dump())
                     _log_detail({
                         "event": "response",
                         "tool_rounds": tool_rounds,
                         "elapsed_ms": int((time.monotonic() - chat_start) * 1000),
                         "response_len": len(message.content or ""),
                     })
-                    response_text = message.content
-                    # Soul Mate: side-effect affect update
-                    self._update_affect(user_input, response_text)
-                    self._maybe_clear_history_after_turn()
-                    return response_text
+                    return self._finalize_reply(user_input, message, turn_tools_called)
 
                 tool_rounds += 1
                 if tool_rounds > self.MAX_TOOL_ROUNDS:
@@ -2089,11 +2573,7 @@ Don't repeat this if `bot_name` already exists in memory.
                             tool_choice="none",
                         )
                         final_msg = final.choices[0].message
-                        self.messages.append(final_msg.model_dump())
-                        response_text = final_msg.content
-                        self._update_affect(user_input, response_text)
-                        self._maybe_clear_history_after_turn()
-                        return response_text
+                        return self._finalize_reply(user_input, final_msg, turn_tools_called)
                     except Exception as exc:
                         return f"Error (after hitting tool limit): {exc}"
 
@@ -2102,6 +2582,8 @@ Don't repeat this if `bot_name` already exists in memory.
 
                 tool_calls = message.tool_calls
                 tool_calls = self._cap_parallel_skills(tool_calls)
+                for tc in tool_calls:
+                    turn_tools_called.add(tc.function.name)
 
                 _log_detail({
                     "event": "tool_calls",
@@ -2175,6 +2657,17 @@ Don't repeat this if `bot_name` already exists in memory.
         Returns the full final text, same as ``chat()``.
         """
         user_input = self._normalize_input(user_input)
+        if any(m.get("role") == "user" for m in self.messages):
+            self._absence_hours = max(0.0, (time.time() - self._last_activity_ts) / 3600.0)
+            self._record_return_from_silence(user_input)
+        self._last_activity_ts = time.time()
+        if not getattr(self, "_in_proactive_turn", False):
+            try:
+                from . import proactive_state as _pstate
+                _sid = getattr(self, "_session_id", None) or getattr(self, "session_id", None) or "default"
+                _pstate.record_user_activity(_sid)
+            except Exception:
+                pass
 
         # Optional self-imposed daily cap, same as chat().
         from .quota import check_messages, record_message
@@ -2209,6 +2702,7 @@ Don't repeat this if `bot_name` already exists in memory.
 
         current_tools = self._build_tools()
         tool_rounds = 0
+        turn_tools_called: set[str] = set()
         chat_start = time.monotonic()
 
         while True:
@@ -2237,7 +2731,6 @@ Don't repeat this if `bot_name` already exists in memory.
                 message = response.choices[0].message
 
                 if not message.tool_calls:
-                    self.messages.append(message.model_dump())
                     _log_detail({
                         "event": "response",
                         "tool_rounds": tool_rounds,
@@ -2246,10 +2739,7 @@ Don't repeat this if `bot_name` already exists in memory.
                         ),
                         "response_len": len(message.content or ""),
                     })
-                    response_text = message.content or ""
-                    self._update_affect(user_input, response_text)
-                    self._maybe_clear_history_after_turn()
-                    return response_text
+                    return self._finalize_reply(user_input, message, turn_tools_called)
 
                 tool_rounds += 1
                 if tool_rounds > self.MAX_TOOL_ROUNDS:
@@ -2274,17 +2764,15 @@ Don't repeat this if `bot_name` already exists in memory.
                         tool_choice="none",
                     )
                     final_msg = final.choices[0].message
-                    self.messages.append(final_msg.model_dump())
-                    response_text = final_msg.content or ""
-                    self._update_affect(user_input, response_text)
-                    self._maybe_clear_history_after_turn()
-                    return response_text
+                    return self._finalize_reply(user_input, final_msg, turn_tools_called)
 
                 self.messages.append(message.model_dump())
                 self.pending_injections = []
 
                 tool_calls = message.tool_calls
                 tool_calls = self._cap_parallel_skills(tool_calls)
+                for tc in tool_calls:
+                    turn_tools_called.add(tc.function.name)
 
                 if on_token:
                     names = ", ".join(tc.function.name for tc in tool_calls)

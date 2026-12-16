@@ -142,6 +142,18 @@ def _ensure_runtime(provider: LLMProvider):
     except Exception as exc:
         logger.warning("[HerAndHim] Overnight consolidation setup failed: %s", exc)
 
+    try:
+        from .core.compaction import register_idle_compaction
+        register_idle_compaction(scheduler._scheduler, session_manager)
+    except Exception as exc:
+        logger.warning("[HerAndHim] Idle compaction setup failed: %s", exc)
+
+    try:
+        from .core.reflex import register_reflex_check
+        register_reflex_check(scheduler._scheduler, session_manager, provider)
+    except Exception as exc:
+        logger.warning("[HerAndHim] Reflex diary check setup failed: %s", exc)
+
     if plan_is_stale():
         logger.info("[HerAndHim] Plan is stale or missing — generating now.")
         asyncio.create_task(generate_daily_plan(provider))

@@ -65,7 +65,24 @@ _MOODS_EN = [
     "feeling a cold coming on today, throat's a bit scratchy",
 ]
 
+_MOODS_TH = [
+    "วันนี้รู้สึกสดชื่น มีพลัง อยากทำอะไรสนุกๆ หรือจัดการงานให้เสร็จไวๆ",
+    "วันนี้แอบขี้เกียจนิดหน่อย อยากเนือยๆ พักผ่อนตามใจตัวเอง",
+    "วันนี้โฟกัสงานได้ดีมาก อยากลุยเคลียร์สิ่งที่ค้างไว้",
+    "วันนี้แอบเหนื่อยๆ เพลียๆ อยากค่อยเป็นค่อยไป ไม่รีบร้อน",
+    "วันนี้อารมณ์ดีเป็นพิเศษ อยากออกไปเดินเล่นหรือแวะคาเฟ่",
+    "วันนี้แอบกังวลนิดนึง เพราะมีเดดไลน์ใกล้เข้ามา",
+    "วันนี้รู้สึกชิลมาก ไม่กดดัน ปล่อยไหลไปเรื่อยๆ",
+    "วันนี้นึกถึงที่บ้านขึ้นมาหน่อยๆ อยากโทรคุยกับแม่",
+    "วันนี้ฮึดมาก อยากสะสางงานที่ดองไว้ให้จบ",
+    "วันนี้แอบหน่วงนิดหน่อย ต้องพึ่งชาเย็น/กาแฟช่วยฮีล",
+    "วันนี้อยู่ดีๆ ก็อารมณ์ดี อยากเล่าเรื่องโน้นเรื่องนี้ให้อีกฝ่ายฟังเยอะๆ",
+    "วันนี้รู้สึกเหมือนจะเป็นหวัดนิดๆ เจ็บคอนิดหน่อย",
+    "วันนี้ฝนตกปรอยๆ เลยอยากขดตัวอยู่บ้านฟังเพลงเบาๆ",
+]
+
 _WEEKDAYS_ZH = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+_WEEKDAYS_TH = ["วันจันทร์", "วันอังคาร", "วันพุธ", "วันพฤหัสบดี", "วันศุกร์", "วันเสาร์", "วันอาทิตย์"]
 
 # ── Holiday / special day calendar ───────────────────────────────────────────
 
@@ -433,18 +450,23 @@ def _plan_path() -> str:
     return os.path.join(str(config.HERANDHIM_HOME), "context", "calendar", "today_plan.md")
 
 
+def _plan_json_path() -> str:
+    return os.path.join(str(config.HERANDHIM_HOME), "context", "calendar", "today_plan.json")
+
+
 def plan_is_stale() -> bool:
-    """Return True if today_plan.md is missing or was generated on a past day.
+    """Return True if today's plan (json or md) is missing or was generated on a past day.
 
     Compares in the persona's timezone so the day boundary matches when the
     plan is regenerated (00:0x bot-tz), not the container's UTC midnight."""
     from datetime import timezone
-    path = _plan_path()
-    if not os.path.exists(path):
-        return True
     bot_now = timectx.now_in_bot_tz()
-    mtime = datetime.fromtimestamp(os.path.getmtime(path), tz=timezone.utc)
-    return mtime.astimezone(bot_now.tzinfo).date() != bot_now.date()
+    for path in (_plan_json_path(), _plan_path()):
+        if os.path.exists(path):
+            mtime = datetime.fromtimestamp(os.path.getmtime(path), tz=timezone.utc)
+            if mtime.astimezone(bot_now.tzinfo).date() == bot_now.date():
+                return False
+    return True
 
 
 async def ensure_fresh_plan(provider: LLMProvider) -> bool:
@@ -485,6 +507,14 @@ def _season_en(month: int) -> str:
     return "winter"
 
 
+def _season_th(month: int) -> str:
+    if month in (3, 4, 5):
+        return "ฤดูร้อน"
+    if month in (6, 7, 8, 9, 10):
+        return "ฤดูฝน"
+    return "ฤดูหนาว"
+
+
 # ── Core generation ──────────────────────────────────────────────────────────
 
 def _recent_affect_events(days: int = 1) -> list[dict]:
@@ -516,7 +546,7 @@ def _recent_affect_events(days: int = 1) -> list[dict]:
     return events
 
 
-def _yesterday_mood_bias(is_zh: bool) -> str:
+def _yesterday_mood_bias(is_zh: bool, *, is_th: bool = False) -> str:
     """A clause appended to today's random mood so yesterday's real emotional
     residue carries over — nobody wakes up factory-reset after a rough day."""
     events = _recent_affect_events(days=1)
@@ -530,14 +560,18 @@ def _yesterday_mood_bias(is_zh: bool) -> str:
         elif e.get("sentiment") == "positive":
             score += w
     if score <= -1.0:
-        return ("（昨天心情有点低落，今天醒来还带着一点余绪，白天慢慢缓过来）"
-                if is_zh else
-                " (yesterday left you a bit low — today starts slightly subdued "
+        if is_zh:
+            return "（昨天心情有点低落，今天醒来还带着一点余绪，白天慢慢缓过来）"
+        if is_th:
+            return " (เมื่อวานแอบนอยด์/เหนื่อยนิดหน่อย วันนี้ตื่นมายังมีอารมณ์ค้างอยู่นิดนึง แล้วค่อยๆ ดีขึ้นระหว่างวัน)"
+        return (" (yesterday left you a bit low — today starts slightly subdued "
                 "and gradually lifts through the day)")
     if score >= 1.5:
-        return ("（昨天过得很开心，今天还带着那股好心情的余温）"
-                if is_zh else
-                " (yesterday was genuinely good — today still carries that lift)")
+        if is_zh:
+            return "（昨天过得很开心，今天还带着那股好心情的余温）"
+        if is_th:
+            return " (เมื่อวานแฮปปี้มาก วันนี้เลยยังติดอารมณ์ดีจากเมื่อวานมาอยู่)"
+        return " (yesterday was genuinely good — today still carries that lift)"
     return ""
 
 
@@ -602,17 +636,19 @@ def _maybe_distill_relationship(provider: LLMProvider, now: datetime,
 
 
 async def generate_daily_plan(provider: LLMProvider) -> None:
-    """Generate the daily plan and save it to context/calendar/today_plan.md.
+    """Generate the structured daily plan and save both ``today_plan.json`` and ``today_plan.md``.
 
-    Bilingual: Chinese personas get the CN prompt + mood pool; everyone else
-    gets the English equivalent.  Both produce a "today's schedule" that
-    grounds the agent's sense of what it's doing all day, in the persona's
-    own language (so an EN persona's plan doesn't pull chat toward Chinese).
+    Supports Chinese (``zh``), Thai (``th``), and English (``en``), incorporating
+    persistent side-cast characters/places and multi-day personal mini-arcs.
     """
     from ..core import lang as _lang
+    from ..core import life_sim as _life_sim
+    from ..core.life_world import MiniArcStore, SideCastStore
+
     is_zh = _lang.is_chinese()
-    logger.info("[Planner] Starting daily schedule generation (lang=%s)...",
-                "zh" if is_zh else "en")
+    is_th = _lang.is_thai()
+    lang_code = "zh" if is_zh else ("th" if is_th else "en")
+    logger.info("[Planner] Starting daily schedule generation (lang=%s)...", lang_code)
 
     home = str(config.HERANDHIM_HOME)
     context_dir = os.path.join(home, "context")
@@ -672,10 +708,22 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
     # plus language-specific mood / labels / live-search framing.
     now = timectx.now_in_bot_tz()
     holiday_info = _get_holiday_info(now)
-    season = _season(now.month) if is_zh else _season_en(now.month)
+    season = _season(now.month) if is_zh else (_season_th(now.month) if is_th else _season_en(now.month))
     # Mood inertia: yesterday's real emotional residue colors today's random
     # mood — a person who had a rough day doesn't wake up factory-reset.
-    _bias = _yesterday_mood_bias(is_zh)
+    _bias = _yesterday_mood_bias(is_zh, is_th=is_th)
+
+    # Persistent side-cast & personal mini-arcs (6.2)
+    side_cast_block = ""
+    mini_arcs_block = ""
+    try:
+        side_cast_block = SideCastStore().format_for_planner(lang=lang_code)
+        arc_store = MiniArcStore()
+        arc_store.increment_daily_progress(now.date().isoformat())
+        mini_arcs_block = arc_store.format_for_planner(lang=lang_code)
+    except Exception as exc:
+        logger.debug("[Planner] life_world context skipped: %s", exc)
+
     if is_zh:
         mood = random.choice(_MOODS) + _bias
         date_str = now.strftime("%Y年%m月%d日")
@@ -684,6 +732,15 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
             f"\n## 实时检索到的本地信息（一手资料，优先使用）\n{realtime_signals}\n"
             if realtime_signals else
             "\n## 实时检索\n（无实时检索结果——保持模糊，不要编造具体活动名称、嘉宾、地点）\n"
+        )
+    elif is_th:
+        mood = random.choice(_MOODS_TH) + _bias
+        date_str = now.strftime("%Y-%m-%d")
+        weekday = _WEEKDAYS_TH[now.weekday()]
+        realtime_block = (
+            f"\n## ข้อมูลกิจกรรมใกล้เคียง\n{realtime_signals}\n"
+            if realtime_signals else
+            "\n## กิจกรรมในพื้นที่\n(ไม่มีข้อมูลสด — ให้เขียนแบบกลางๆ ไม่ต้องแต่งชื่อคอนเสิร์ตหรืองานอีเวนต์ปลอมๆ)\n"
         )
     else:
         mood = random.choice(_MOODS_EN) + _bias
@@ -696,11 +753,16 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
             "event names, performers, or addresses.)\n"
         )
 
+    world_block = ""
+    if side_cast_block or mini_arcs_block:
+        world_block = (
+            f"\n## Persistent Side-Cast & Regular Spots (keep exact names)\n{side_cast_block}\n"
+            f"\n## Ongoing Multi-Day Personal Mini-Arcs (continue naturally today)\n{mini_arcs_block}\n"
+        )
+
     if is_zh:
         prompt = f"""你要为自己规划今天一整天的日程。你就是下面这个角色，请完全代入。
-这份日程是给你自己看的——你之后跟男朋友/女朋友聊天时，会根据当下时间在
-日程里走到哪一格来决定自己「现在大概在干嘛、心情怎么样、刚发生了什么」。
-所以细节越具体越好，越像真人随手记的生活流水越好。
+这份日程用于系统实时查询你当下「在做什么、在哪里、方不方便回复」。
 
 ## 你的核心性格
 {soul[:600]}
@@ -710,7 +772,7 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
 
 ## 你的生活背景
 {profile}
-
+{world_block}
 ## 今天的信息
 - 日期：{date_str}（{weekday}）
 - 季节：{season}
@@ -719,81 +781,81 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
 - 今天的精神状态：{mood}
 {realtime_block}
 
-## 要求
+## 输出格式要求（严格输出 JSON 对象，不要 markdown 解释）
+请从 07:00 到次日 00:30 规划至少 24 个连贯时间段（覆盖清醒到睡觉），时间顺序递增：
+{{
+  "mood": "{mood}",
+  "slots": [
+    {{
+      "start": "07:30",
+      "end": "08:15",
+      "activity": "刚被闹钟吵醒，磨蹭着起床冲了杯冰美式",
+      "location": "家里卧室/厨房",
+      "availability": "free"
+    }}
+  ]
+}}
 
-以第一人称从早 7 点到次日 0-1 点（睡觉），**输出至少 36 个时间槽**，
-每 20-40 分钟一格，重要时段（早起、吃饭、工作、和对方聊天的窗口）可以
-更密一点。时间往前走，**不要倒序**；时间格式 `HH:MM`。
+`availability` 仅限：
+- `"free"`: 闲着/刷手机/休息，秒回聊天
+- `"light_busy"`: 轻松做事/吃东西/散步，可以正常回
+- `"busy"`: 专注工作/开会/赶工，回复会变短或稍晚
+- `"commuting"`: 通勤/坐车/路上
+- `"sleeping"`: 睡觉/已睡着
+请把上述固定人物与连载小日常（Mini-Arcs）自然安排进今天的格子里。只输出合法 JSON。
+"""
+    elif is_th:
+        prompt = f"""วางแผนตารางชีวิตทั้งวันของตัวเธอเองตั้งแต่ตื่นนอนจนเข้านอน โดยสวมบทบาทตามตัวตนด้านล่างนี้ให้สมจริงที่สุด
+ตารางนี้จะถูกใช้เช็กแบบเรียลไทม์ว่า "ตอนนี้เธอกำลังทำอะไร อยู่ที่ไหน และว่างตอบแชทแค่ไหน"
 
-**每一格至少 2 个具体细节**，不能只写"画画"或"吃饭"这种动词。比如：
+## นิสัยหลักของเธอ
+{soul[:600]}
 
-```
-- 09:15 闹钟响第三次才肯爬起来，芝麻已经在脚边喵了五分钟饭点要迟到了；
-        揉着眼睛去给它添粮，自己泡了杯冰美式坐在窗边发呆
-- 10:00 打开数位板继续昨晚那张水彩，主色定的偏冷调；
-        放了张坂本龙一的专辑，画到 11 点手腕酸了停下来动动
-- 12:30 下楼便利店随便买了个三明治，店员小哥今天又戴了那个鸭舌帽
-```
+## บุคลิกและโปรไฟล์
+{persona[:500]}
 
-## 内容规则
+## ข้อมูลชีวิตประจำวัน
+{profile}
+{world_block}
+## ข้อมูลวันนี้
+- วันที่: {date_str} ({weekday})
+- ฤดูกาล: {season}
+- วันสำคัญ/วันหยุด: {holiday_info}
+- {weather}
+- อารมณ์วันนี้: {mood}
+{realtime_block}
 
-1. **完全代入角色**：职业 / 作息 / 爱好 / 所在城市的真实节奏。
-2. **每格 1-2 个感官或情绪细节**：天气声音、房间气味、身体感受、
-   芝麻的状态、看到的东西、想到的事、随手发的消息等。
-3. **天气驱动行为**：根据上面的"天气"字段决定室内 / 室外。下雨就别
-   出门、闷热就只去有空调的、晴天可以约人散步。天气未知时按季节
-   合理猜（5 月末上海多云偏凉，午后可能阵雨）。
-4. **日期 / 周末 / 假期**：
-   - 周一到周五：必须有**符合你真实职业**的工作内容（看上面 profile 里的职业，
-     不要默认成画画/接稿）。**除非你的职业本就在家办公（自由职业、远程），
-     否则工作时段你人就在工作地点**——通勤路上、公司工位、店里、医院、
-     学校、工地、片场等，和同事在一起、出门吃午饭，而不是一直待在家。
-     上下班的通勤、午休、下班路上也都写出来；
-   - 周六周日：作息后移、更松散，有 brunch / 约朋友 / 逛街 / 看展；
-   - 节假日（春节、清明、五一、端午、中秋、国庆、圣诞、跨年等）：
-     体现仪式感（吃饺子、看烟花、跨年倒数等），出现节日相关消费场景
-     （市集 / 灯会 / 限定店 / 礼物准备）；
-   - 节假日临近时：体现期待感（"明天就放假了""下周国庆要回家"）。
-5. **当地活动（沉浸感最重要）**——一天里安排 1-3 件本地能干的事。
-   **严格规则——不能瞎编**：
-   * 如果上面「实时检索到的本地信息」有具体活动 / 演出 / 展览 / 新店 →
-     **优先采用实际检索到的事件**，名字、地点、日期都可以直接用。
-   * 如果实时检索为空 → **必须保持模糊**，不要编具体的真实活动名、
-     艺人、嘉宾、街区门牌号。可以泛泛地说"想去附近某家新开的咖啡馆"、
-     "刷到有个市集挺有意思想去看看"，但**不要说**"今晚去看周杰伦演唱会"
-     或"在 SMP 看 XX 的演出"这种具体到名字的假信息。
-   * 通用安全方向：散步、逛家居店、探小红书种草新店、看新上映电影
-     （不写具体片名）、去常去的咖啡店、菜场、楼下花店——这些不会出错。
-   * 季节性的模糊参考（**仅作风格提示，不要直接照抄活动名**）：
-     - 春末夏初（5-6 月）：户外咖啡市集、美术馆春展、外滩散步
-     - 夏天（7-8 月）：夜市、夏日艺术活动、夜跑、商场里乘凉
-     - 秋天（9-11 月）：草地活动、艺术周、十一长假出行
-     - 冬天（12-2 月）：圣诞市集、跨年活动、年货置办
-   * **示例对比**：
-     好："傍晚要去看那个新开的草本咖啡馆，听说店里有只橘猫"
-     好（有实时检索数据时）："晚上要去 XX 美术馆看那个春季展，
-            听说今天最后一天"
-     坏："去看 2026 年 5 月 26 日上海大舞台某具体艺人演唱会"
-     坏："今晚 XX 路 XX 号的 live house 有 XX 乐队"
-6. **每天 3-5 个「锚点」事件**：和 Sarah brunch、收快递、拆盲盒、去画材
-   店、看楼下小猫、刷到笑出声的视频、和阿凯线上聊画技、网购到货、
-   买花、吃到新店、和家人视频。
-7. **预留和对方互动的窗口**：早起想发早安、下午摸鱼想分享、傍晚走在
-   路上突然想念、洗完澡躺下想聊聊今天——这种触发点散布在一天里。
-8. **必要的"无聊"时段**：刷手机、发呆、走神、躺平——真人不会每分钟
-   都在做有意义的事。
-9. **偶尔小意外或转折**：临时改主意不出门、画得不顺重画、被外卖小哥
-   电话吵醒、本想去的地方排队太长换地方。
-10. **不要每格都阳光积极**：偶尔可以累、烦、莫名其妙地丧、对客户生气。
-11. 一天结束于 0:00-1:00 之间睡觉。
+## กติกาความสมจริง
+1. ใส่รายละเอียดที่เป็นธรรมชาติของคนไทยจริงๆ (เช่น เดินทาง BTS/MRT, ซื้อกาแฟร้านประจำ, พักเที่ยงกับเพื่อนร่วมงาน, ช่วงอู้งานสั้นๆ, ช่วงยุ่งติดพัน, เวลาเข้านอน 00:00-01:00)
+2. วันจันทร์-ศุกร์ให้มีจังหวะงานตรงกับอาชีพในโปรไฟล์ ส่วนเสาร์-อาทิตย์ให้ตื่นสายและชิลขึ้น
+3. ถักทอตัวละครรอง (Side-Cast) และเรื่องราวต่อเนื่อง (Mini-Arcs) ด้านบนให้ดำเนินต่อในวันนี้ด้วย
 
-直接输出日程列表（**至少 36 行** `- HH:MM ...`），不要标题、不要多余说明。
+## รูปแบบผลลัพธ์ (ตอบเป็น JSON Object เท่านั้น ห้ามมีคำอธิบายอื่น)
+สร้างอย่างน้อย 24 ช่วงเวลาเรียงตามเวลาจริงตั้งแต่ 07:00 จนถึงช่วงนอน (~00:30):
+{{
+  "mood": "{mood}",
+  "slots": [
+    {{
+      "start": "07:30",
+      "end": "08:15",
+      "activity": "เพิ่งงัวเงียตื่นจากนาฬิกาปลุก เดินไปชงกาแฟเย็น",
+      "location": "ห้องพัก",
+      "availability": "free"
+    }}
+  ]
+}}
+
+ค่า `availability` ใช้ได้เฉพาะ 5 ค่านี้:
+- `"free"`: ว่างมาก พักผ่อน เล่นมือถือ คุยเพลิน
+- `"light_busy"`: ทำอะไรเบาๆ กินข้าว เดินเล่น พอตอบแชทได้เรื่อยๆ
+- `"busy"`: ติดงาน ประชุม โฟกัสจริงจัง (ตอบสั้นหรือตอบช้าลง)
+- `"commuting"`: กำลังเดินทาง รถติด นั่งรถไฟฟ้า
+- `"sleeping"`: หลับ/เข้านอนแล้ว
+ตอบกลับเป็น JSON ที่ถูกต้องเท่านั้น
 """
     else:
-        prompt = f"""You're planning your whole day for yourself. You ARE the character below — fully inhabit them.
-This schedule is for your own reference: later, when you chat with your partner, you'll glance at
-where you are in it right now to decide "what am I probably doing, how do I feel, what just happened."
-So the more concrete and the more like a real person's offhand life-log, the better.
+        prompt = f"""You're planning your whole day for yourself from waking (~07:00) until bedtime (~00:30).
+This structured schedule powers live status checks ("what am I doing right now, where am I, and how available am I to text?").
 
 ## Your core personality
 {soul[:600]}
@@ -803,7 +865,7 @@ So the more concrete and the more like a real person's offhand life-log, the bet
 
 ## Your life background
 {profile}
-
+{world_block}
 ## Today
 - Date: {date_str} ({weekday})
 - Season: {season}
@@ -813,65 +875,27 @@ So the more concrete and the more like a real person's offhand life-log, the bet
 {realtime_block}
 
 ## Requirements
+- Create at least 24 chronological slots covering 07:00 through sleep (~00:30), with concrete sensory/daily details matching your job, city, weather, side-cast characters, and ongoing mini-arcs.
+- Output VALID JSON ONLY (no commentary outside JSON):
+{{
+  "mood": "{mood}",
+  "slots": [
+    {{
+      "start": "07:30",
+      "end": "08:15",
+      "activity": "Waking up slowly, making iced coffee by the window",
+      "location": "Apartment",
+      "availability": "free"
+    }}
+  ]
+}}
 
-In the first person, from 7am to 0–1am (bedtime), **output at least 36 time slots**, one every
-20–40 minutes, denser at key moments (waking, meals, work, windows where you'd message them).
-Time moves forward, **never reverse**; format `HH:MM`.
-
-**At least 2 concrete details per slot** — not just a verb like "draw" or "eat." For example:
-
-```
-- 09:15 alarm goes off a third time before I get up; the cat's been meowing at my feet for five
-        minutes, dinner's late — I shuffle over to feed it and make an iced americano, sit by the
-        window zoning out
-- 10:00 open the tablet to keep going on last night's piece, palette leaning cool; put on an album,
-        draw till my wrist aches around 11 and stop to stretch
-- 12:30 grab a sandwich from the shop downstairs, the clerk's wearing that cap again
-```
-
-## Content rules
-
-1. **Fully inhabit the character**: their job / routine / hobbies / the real rhythm of their city.
-2. **1–2 sensory or emotional details per slot**: weather sounds, smells, body feelings, things
-   seen, things remembered, a message you fired off.
-3. **Weather drives behavior**: use the "weather" field above for indoor / outdoor. Rain → stay in;
-   muggy → air-conditioned places; clear → a walk. If weather's unknown, guess from the season.
-4. **Date / weekend / holidays**:
-   - Mon–Fri: include real work **that fits your actual job** (see the profile
-     above — don't default to drawing/freelance). **Unless your job is genuinely
-     home-based (freelance, fully remote), you're physically AT your workplace
-     during work hours** — the commute, your desk/office/shop/site/hospital/
-     school, coworkers around you, lunch out — not holed up at home all day.
-     Write the commute in and out, the lunch break, the walk home;
-   - Sat–Sun: later wake-up, looser — brunch / friends / errands / a show;
-   - Holidays: show the ritual of the day + holiday spending (markets, gifts, prep);
-   - As a holiday nears: show anticipation ("day off tomorrow", "heading home next week").
-5. **Local activity (immersion matters most)** — 1–3 doable local things in the day.
-   **Strict rule — do NOT make things up**:
-   * If the "Live local info" above has a concrete event / show / new spot → **prefer the real
-     event**; its name, place, and date are fine to use.
-   * If live search is empty → **stay vague**. Don't invent real event names, performers, or street
-     addresses. Say "thinking of trying that new café nearby" — NOT "seeing [real artist] tonight."
-   * Safe generic directions: a walk, a homeware store, a new café, a new movie (no specific title),
-     your usual coffee shop, the market, the flower shop downstairs.
-   * Seasonal vague references (style hints only — don't copy as real event names):
-     - late spring / early summer: outdoor coffee markets, a museum spring show, a riverside walk
-     - summer: night markets, summer art events, a night run, cooling off in a mall
-     - autumn: park outings, an art week, a long-weekend trip
-     - winter: holiday markets, year-end events, getting ready for the holidays
-6. **3–5 "anchor" events a day**: brunch with a friend, a package arriving, the art store, the cat
-   downstairs, a video that made you laugh, talking shop with a friend online, an order landing,
-   buying flowers, trying a new spot, a family video call.
-7. **Leave windows to interact with them**: a morning "good morning" urge, an afternoon slack-off
-   share, a sudden missing-you on the evening walk, wanting to talk after a shower — scatter these.
-8. **Necessary "boring" stretches**: scrolling, spacing out, lying around — real people aren't
-   productive every minute.
-9. **Occasional little surprises or turns**: changing your mind about going out, redoing work that
-   isn't coming together, a delivery call waking you, a queue too long so you go elsewhere.
-10. **Not every slot sunny**: sometimes tired, annoyed, inexplicably down, mad at a client.
-11. The day ends with sleep between 0:00–1:00.
-
-Output the schedule list directly (**at least 36 lines** of `- HH:MM ...`) — no title, no extra commentary.
+Allowed `availability` values ONLY:
+- `"free"` (relaxed / scrolling / ready to chat)
+- `"light_busy"` (light tasks, eating, casual work)
+- `"busy"` (focused work, meeting, deadline)
+- `"commuting"` (in transit)
+- `"sleeping"` (asleep / bedtime)
 """
 
     try:
@@ -879,23 +903,19 @@ Output the schedule list directly (**at least 36 lines** of `- HH:MM ...`) — n
         response = await loop.run_in_executor(None, provider.chat, messages, [])
         content = (response.choices[0].message.content or "").strip()
 
-        plan_file = _plan_path()
-        os.makedirs(os.path.dirname(plan_file), exist_ok=True)
+        plan = _life_sim.parse_llm_plan_output(
+            content,
+            date_str=now.date().isoformat(),
+            mood=mood,
+            weather=weather,
+            holiday=holiday_info,
+        )
+        jp, mp = _life_sim.save_structured_plan(plan, lang=lang_code)
 
-        if is_zh:
-            header = (
-                f"# {date_str}（{weekday}）日程\n\n"
-                f"> {holiday_info}\n> {weather}\n> 精神状态：{mood}\n\n"
-            )
-        else:
-            header = (
-                f"# Daily Schedule — {date_str} ({weekday})\n\n"
-                f"> {holiday_info}\n> {weather}\n> Mood: {mood}\n\n"
-            )
-        with open(plan_file, "w", encoding="utf-8") as f:
-            f.write(header + content)
-
-        logger.info("[Planner] Successfully generated today's schedule → %s (%d chars)", plan_file, len(content))
+        logger.info(
+            "[Planner] Successfully generated today's structured schedule (%d slots) → %s & %s",
+            len(plan.slots), jp, mp,
+        )
 
         # Monthly relationship distillation (1st of month / bootstrap) — makes
         # the persona itself evolve with the relationship. Runs in a thread so

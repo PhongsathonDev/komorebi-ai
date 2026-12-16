@@ -218,3 +218,18 @@ def _is_alive(pid: int) -> bool:
         return True
     except (ProcessLookupError, PermissionError):
         return False
+
+
+def install_windows_service(task_name: str = "HerAndHim", config_path: str | None = None) -> tuple[bool, str]:
+    from .windows_service import install_service
+    return install_service(task_name=task_name, config_path=config_path)
+
+
+def uninstall_windows_service(task_name: str = "HerAndHim") -> tuple[bool, str]:
+    from .windows_service import uninstall_service
+    return uninstall_service(task_name=task_name)
+
+
+def windows_service_status(task_name: str = "HerAndHim") -> dict:
+    from .windows_service import service_status
+    return service_status(task_name=task_name)

@@ -382,6 +382,50 @@ def _cmd_status(args) -> None:
     print_status()
 
 
+def _cmd_service(args) -> None:
+    from .windows_service import (
+        DEFAULT_TASK_NAME,
+        install_service,
+        service_status,
+        uninstall_service,
+    )
+
+    sub = getattr(args, "service_cmd", None) or "status"
+    name = getattr(args, "name", None) or DEFAULT_TASK_NAME
+    if sub == "install":
+        ok, msg = install_service(task_name=name, config_path=args.config)
+        print(msg)
+        if not ok:
+            sys.exit(1)
+    elif sub == "uninstall":
+        ok, msg = uninstall_service(task_name=name)
+        print(msg)
+        if not ok:
+            sys.exit(1)
+    else:
+        st = service_status(task_name=name)
+        print(f"Task '{st.get('task_name')}': {st.get('status')}")
+        if st.get("next_run"):
+            print(f"  Next run   : {st['next_run']}")
+        if st.get("last_result"):
+            print(f"  Last result: {st['last_result']}")
+        if st.get("detail"):
+            print(f"  Detail     : {st['detail']}")
+
+
+def _cmd_doctor(args) -> None:
+    import json as _json
+    from .doctor import format_doctor_report, run_doctor
+
+    report = run_doctor(config_path=args.config)
+    if getattr(args, "json", False):
+        print(_json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(format_doctor_report(report))
+    if not report.get("ok"):
+        sys.exit(1)
+
+
 def _cmd_storage(args) -> None:
     """Inspect / prune the unified storage DB."""
     from .core.storage import StorageManager
@@ -559,6 +603,25 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Report what would be deleted without actually deleting.",
     )
 
+    # service (Windows Task Scheduler)
+    sp_service = sub.add_parser(
+        "service", help="Install, uninstall, or inspect Windows background logon service.",
+    )
+    sp_service_sub = sp_service.add_subparsers(dest="service_cmd")
+    for action_name, help_text in (
+        ("install", "Register background logon task (no admin required)"),
+        ("uninstall", "Remove background logon task"),
+        ("status", "Check Windows task status"),
+    ):
+        p_act = sp_service_sub.add_parser(action_name, help=help_text)
+        p_act.add_argument("--name", default="HerAndHim", help="Task Scheduler task name.")
+
+    # doctor
+    sp_doctor = sub.add_parser(
+        "doctor", help="Run preflight checks for config, LLM keys, channels, and logs.",
+    )
+    sp_doctor.add_argument("--json", action="store_true", help="Output report as JSON.")
+
     return parser
 
 
@@ -580,6 +643,8 @@ def main():
         "status": _cmd_status,
         "chat": _cmd_chat,
         "storage": _cmd_storage,
+        "service": _cmd_service,
+        "doctor": _cmd_doctor,
     }
 
     handler = dispatch.get(args.command)

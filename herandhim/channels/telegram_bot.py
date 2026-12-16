@@ -456,9 +456,11 @@ class TelegramBot:
                     typing_task.cancel()
                     if reply:
                         text = _clean_response(reply)
+                        raw_pace = getattr(getattr(agent, "_last_influence_hints", None), "typing_pace_multiplier", 1.0)
+                        pace_mult = float(raw_pace) if isinstance(raw_pace, (int, float)) else 1.0
                         if is_companion:
                             try:
-                                await asyncio.sleep(reply_delay(reply))
+                                await asyncio.sleep(reply_delay(reply, pace_multiplier=pace_mult))
                             except Exception:
                                 pass
                         sent_voice = False
@@ -466,7 +468,7 @@ class TelegramBot:
                             sent_voice = await self._maybe_send_voice_reply(chat_id, text)
                         if not sent_voice:
                             if is_companion:
-                                await send_burst(context.bot, chat_id, text)
+                                await send_burst(context.bot, chat_id, text, pace_multiplier=pace_mult)
                             else:
                                 for chunk in _split_message(text):
                                     await update.message.reply_text(chunk)

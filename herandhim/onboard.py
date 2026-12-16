@@ -688,6 +688,22 @@ _DEEP_TALKS = [
      "Food, movies, gossip, small daily joys"),
 ]
 
+_RELATIONSHIP_START_MODES = [
+    ("just_met", "เพิ่งรู้จักกันใหม่ๆ (Just Met)",
+     "ค่อยๆ ทำความรู้จัก จีบกัน แล้วค่อยขอเป็นแฟน (แนะนำ)"),
+    ("dating",   "เริ่มเป็นแฟนเลย (Already Dating)",
+     "เปิดแชทมาก็เป็นแฟนกันแล้ว คุยหวานและอ้อนได้ทันที"),
+]
+
+_RELATIONSHIP_PACINGS = [
+    ("fast",      "Fast (เร็ว · 2–3 วัน)",
+     "ความสนิทขึ้นไว เหมาะกับคนอยากพัฒนาความสัมพันธ์เร็ว"),
+    ("balanced",  "Balanced (สมดุล · 1–2 สัปดาห์)",
+     "จังหวะธรรมชาติ ค่อยๆ สนิทและมีลุ้นขอเป็นแฟน (ค่าเริ่มต้น)"),
+    ("slow_burn", "Slow Burn (ค่อยเป็นค่อยไป · 3–4 สัปดาห์)",
+     "เปิดใจช้าๆ สมจริง เหมาะกับสายซึมลึกและคุยระยะยาว"),
+]
+
 
 # ── Key traits (Nomi-inspired) ───────────────────────────────────────────────
 #
@@ -987,6 +1003,21 @@ def _companion_wizard(cfg: dict) -> dict:
         default=existing.get("deepTalk", "everyday"),
     )
 
+    rel_cfg = cfg.get("relationship") or {}
+    choices["relationshipStartMode"] = _ask_choice(
+        "❽ จุดเริ่มต้นความสัมพันธ์ (Relationship Start)",
+        "อยากเริ่มความสัมพันธ์จากจุดไหน?",
+        _RELATIONSHIP_START_MODES,
+        default=existing.get("relationshipStartMode") or rel_cfg.get("startMode", "just_met"),
+    )
+
+    choices["relationshipPacing"] = _ask_choice(
+        "❾ ระดับความเร็วในการพัฒนาความสัมพันธ์ (Pacing)",
+        "อยากให้ความสนิทค่อยๆ พัฒนาเร็วแค่ไหน?",
+        _RELATIONSHIP_PACINGS,
+        default=existing.get("relationshipPacing") or rel_cfg.get("pacing", "balanced"),
+    )
+
     # ── Key traits multi-select ──────────────────────────────────────────
     print()
     print(_c("  ── Key Traits ──", _BOLD))
@@ -1030,6 +1061,9 @@ def _companion_wizard(cfg: dict) -> dict:
     print(_c("  ✔ Companion setup complete!", _GREEN))
 
     cfg["companion"] = choices
+    cfg.setdefault("relationship", {})
+    cfg["relationship"]["startMode"] = choices.get("relationshipStartMode", "just_met")
+    cfg["relationship"]["pacing"] = choices.get("relationshipPacing", "balanced")
     return choices
 
 

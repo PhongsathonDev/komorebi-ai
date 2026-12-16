@@ -190,9 +190,31 @@ class SelfieResult:
 
 # ── Main entry point ───────────────────────────────────────────────────────
 
+def _resolve_physiology_expression(now: datetime | None = None) -> str:
+    """Best-effort mood/energy expression hint from EmotionalState + ConflictStore + BodyState."""
+    try:
+        from ..body_state import compute_body_state, compute_influence_hints
+        from ..emotion_state import EmotionalState
+        from ..memory.conflict import ConflictStore
+
+        ref_now = now or datetime.now()
+        ts = ref_now.timestamp()
+        emotions = EmotionalState().decay(now=ts)
+        c_status = ConflictStore().get_state(
+            sensitivity=config.conflict_sensitivity(),
+            now=ts,
+        ).get("status", "none")
+        body = compute_body_state(local_hour=ref_now.hour)
+        hints = compute_influence_hints(emotions, body, conflict_status=c_status)
+        return hints.selfie_expression_hint
+    except Exception:
+        return ""
+
+
 def take_selfie(
     *,
     scene_hint: str | None = None,
+    expression_hint: str | None = None,
     use_reference: bool = True,
     seed: int | None = None,
     model: str | None = None,
@@ -221,7 +243,11 @@ def take_selfie(
     appearance = load_appearance()
     scene = build_scene(now)
 
-    prompt = _build_prompt(appearance, scene, scene_hint)
+    resolved_expr = expression_hint if expression_hint is not None else _resolve_physiology_expression(now)
+    combined_parts = [p.strip() for p in (scene_hint, resolved_expr) if p and p.strip()]
+    combined_hint = ", ".join(combined_parts) if combined_parts else None
+
+    prompt = _build_prompt(appearance, scene, combined_hint)
     actual_seed = seed if seed is not None else _stable_seed(appearance)
 
     album = album or PhotoAlbum()

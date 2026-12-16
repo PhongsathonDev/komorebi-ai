@@ -135,6 +135,7 @@ def create_app(
     app.add_api_route("/api/setup/companion", _api_setup_companion_get, methods=["GET"])
     app.add_api_route("/api/setup/companion", _api_setup_companion_save, methods=["POST"])
     app.add_api_route("/api/chat/history", _api_chat_history, methods=["GET"])
+    app.add_api_route("/api/chat/greeting", _api_chat_greeting, methods=["GET"])
     app.add_api_route("/api/tools", _api_tools_list, methods=["GET"])
     app.add_api_route("/api/tools/{name}/connect", _api_tool_connect, methods=["POST"])
     app.add_api_route("/api/tools/{name}", _api_tool_disconnect, methods=["DELETE"])
@@ -585,6 +586,53 @@ async def _api_chat_history(limit: int = 50):
     })
 
 
+async def _api_chat_greeting():
+    """Return an opening greeting + starter chips if the chat session is empty."""
+    from ..core import lang as _lang
+    from ..core.first_meet import build_first_greeting, build_starter_chips
+    from ..core.memory.emotional_graph import RelationshipStore
+    from ..core.session_store import SessionStore
+
+    store = SessionStore()
+    primary = _session_id_for_current_user()
+    messages = store.load(primary)
+    visible = [m for m in messages if m.get("role") in ("user", "assistant") and m.get("content")]
+
+    agent = _get_agent()
+    if visible:
+        stage = "just_met"
+        if agent is not None:
+            try:
+                stage = agent.memory.relationship.get_stage()
+            except Exception:
+                pass
+        return JSONResponse({"greeting": "", "starters": [], "stage": stage})
+
+    if agent is not None:
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(None, agent.generate_first_greeting)
+        return JSONResponse(result)
+
+    # Fallback when LLM provider isn't configured yet
+    is_th = _lang.is_thai()
+    try:
+        stage = RelationshipStore().get_stage()
+    except Exception:
+        stage = config.relationship_start_mode()
+    greeting = build_first_greeting(
+        stage=stage,
+        bot_name=config.get_str("companion", "companionName", default=""),
+        user_name=config.get_str("companion", "userName", default=""),
+        is_thai=is_th,
+        bot_hour=timectx.now_in_bot_tz().hour,
+    )
+    return JSONResponse({
+        "greeting": greeting,
+        "starters": build_starter_chips(stage, is_thai=is_th),
+        "stage": stage,
+    })
+
+
 async def _api_setup_companion_save(request: Request):
     """Validate, persist, and regenerate identity files from wizard choices."""
     from .. import companion as comp
@@ -903,6 +951,30 @@ def _validate_config_dict(cfg: dict) -> str | None:
             ):
                 if err:
                     return err
+            if "sendStickers" in line and not isinstance(line["sendStickers"], bool):
+                return "channels.line.sendStickers must be a boolean."
+
+    if isinstance(proactive, dict) and "dReflection" in proactive:
+        if not isinstance(proactive["dReflection"], bool):
+            return "proactive.dReflection must be a boolean."
+
+    life_cfg = cfg.get("life")
+    if isinstance(life_cfg, dict):
+        for key in ("busyMode", "humanImperfection"):
+            if key in life_cfg and not isinstance(life_cfg[key], bool):
+                return f"life.{key} must be a boolean."
+
+    rel = cfg.get("relationship")
+    if isinstance(rel, dict):
+        sm = rel.get("startMode")
+        if sm is not None and sm not in ("just_met", "dating"):
+            return f"relationship.startMode must be 'just_met' or 'dating', got {sm!r}."
+        pc = rel.get("pacing")
+        if pc is not None and pc not in ("fast", "balanced", "slow_burn"):
+            return f"relationship.pacing must be 'fast', 'balanced', or 'slow_burn', got {pc!r}."
+        cs = rel.get("conflictSensitivity")
+        if cs is not None and cs not in ("gentle", "realistic", "sensitive"):
+            return f"relationship.conflictSensitivity must be 'gentle', 'realistic', or 'sensitive', got {cs!r}."
 
     return None
 
@@ -963,6 +1035,17 @@ async def _api_config_save(request: Request):
 
     config.load(str(cfg_path), force=True)
     logger.info("[Web] Config saved to %s", cfg_path)
+
+    rel_cfg = new_config.get("relationship")
+    if isinstance(rel_cfg, dict) and rel_cfg.get("startMode") in ("just_met", "dating"):
+        try:
+            from ..core.memory.emotional_graph import RelationshipStore
+            affect_dir = config.HERANDHIM_HOME / "context" / "affect"
+            rel_store = RelationshipStore(str(affect_dir))
+            if not rel_store.get_progression_state().get("active_days"):
+                rel_store.reset_for_start_mode(rel_cfg["startMode"])
+        except Exception:
+            pass
 
     _reset_agent()
     if _build_provider_fn:
@@ -1039,6 +1122,13 @@ async def _api_status():
     uptime = int(time.time() - _start_time)
     provider_name = config.get_str("llm", "provider", env="LLM_PROVIDER", default="deepseek")
 
+    life_status: dict[str, Any] = {}
+    try:
+        from ..core import life_sim
+        life_status = life_sim.get_current_activity()
+    except Exception:
+        life_status = {}
+
     agent = _get_agent()
     if agent is None:
         return {
@@ -1052,6 +1142,7 @@ async def _api_status():
             "compactionCount": 0,
             "uptimeSeconds": uptime,
             "webSearchEnabled": False,
+            "lifeStatus": life_status,
         }
 
     # Per-tenant session store: SessionStore() reads HERANDHIM_HOME, which is
@@ -1070,6 +1161,7 @@ async def _api_status():
         "webSearchEnabled": agent._web_search_enabled,
         "sessionFile": session_file,
         "sessionPersistent": True,
+        "lifeStatus": life_status,
     }
 
 
@@ -1519,21 +1611,55 @@ async def _ws_chat(websocket: WebSocket):
     await websocket.accept()
     logger.info("[Web] WebSocket client connected")
 
+    def _parse_ws_payload(raw_text: str) -> tuple[str, str | None, str | None]:
+        try:
+            payload = json.loads(raw_text)
+            if isinstance(payload, dict):
+                return (
+                    str(payload.get("message", "") or "").strip(),
+                    payload.get("image"),
+                    payload.get("clientTimezone"),
+                )
+        except (json.JSONDecodeError, AttributeError, TypeError):
+            pass
+        return raw_text.strip(), None, None
+
+    queued_raw: str | None = None
+
     try:
         while True:
-            data = await websocket.receive_text()
-            try:
-                payload = json.loads(data)
-                message = payload.get("message", "").strip()
-                image_data = payload.get("image")  # data:image/...;base64,...
-                client_tz = payload.get("clientTimezone")  # IANA name, e.g. "Asia/Shanghai"
-            except (json.JSONDecodeError, AttributeError):
-                message = data.strip()
-                image_data = None
-                client_tz = None
+            if queued_raw is not None:
+                data = queued_raw
+                queued_raw = None
+            else:
+                data = await websocket.receive_text()
+            message, image_data, client_tz = _parse_ws_payload(data)
 
             if not message and not image_data:
                 continue
+
+            # Inbound multi-bubble text debounce (3.5): coalesce rapid
+            # plain-text bubbles sent back-to-back into a single turn.
+            debounce_sec = config.web_text_debounce_sec()
+            if debounce_sec > 0 and message and not image_data and not message.startswith("/"):
+                burst_texts = [message]
+                while len(burst_texts) < 6:
+                    try:
+                        nxt_raw = await asyncio.wait_for(
+                            websocket.receive_text(), timeout=debounce_sec,
+                        )
+                    except asyncio.TimeoutError:
+                        break
+                    nxt_msg, nxt_img, nxt_tz = _parse_ws_payload(nxt_raw)
+                    if nxt_tz:
+                        client_tz = nxt_tz
+                    if not nxt_msg and not nxt_img:
+                        continue
+                    if nxt_img or nxt_msg.startswith("/"):
+                        queued_raw = nxt_raw
+                        break
+                    burst_texts.append(nxt_msg)
+                message = "\n".join(burst_texts)
 
             # Bind the user's timezone for this turn so the agent's volatile
             # context shows their local time, not the server's UTC clock.
@@ -1627,23 +1753,53 @@ async def _ws_chat(websocket: WebSocket):
                 else:
                     chat_input = message or ""
 
+                is_companion = bool(
+                    getattr(agent, "soul_instruction", "") or getattr(agent, "persona_instruction", "")
+                )
+                use_burst_pacing = is_companion and config.web_burst_pacing()
+
                 async with lock:
-                    stream_task = asyncio.create_task(_stream_tokens())
+                    stream_task = asyncio.create_task(_stream_tokens()) if not use_burst_pacing else None
                     try:
                         # contextvars (the timezone binding) don't
                         # propagate into executor threads — copy the current
                         # context so the agent's storage writes and volatile
                         # clock resolve to the right tenant, not _single.
                         ctx = contextvars.copy_context()
+                        token_cb = None if use_burst_pacing else _on_token
                         response = await loop.run_in_executor(
                             None,
-                            lambda: ctx.run(agent.chat_stream, chat_input, _on_token),
+                            lambda: ctx.run(agent.chat_stream, chat_input, token_cb),
                         )
                     finally:
-                        loop.call_soon_threadsafe(
-                            token_queue.put_nowait, None
-                        )
-                        await stream_task
+                        if stream_task is not None:
+                            loop.call_soon_threadsafe(
+                                token_queue.put_nowait, None
+                            )
+                            await stream_task
+                if response and use_burst_pacing:
+                    from ..core.humanize import estimate_typing_seconds, split_burst
+                    raw_pace = getattr(getattr(agent, "_last_influence_hints", None), "typing_pace_multiplier", 1.0)
+                    pace_mult = float(raw_pace) if isinstance(raw_pace, (int, float)) else 1.0
+                    parts = split_burst(response)
+                    if len(parts) > 1:
+                        for idx, part in enumerate(parts):
+                            if idx > 0:
+                                await websocket.send_json({"type": "thinking", "content": ""})
+                                await asyncio.sleep(estimate_typing_seconds(part, pace_multiplier=pace_mult))
+                            await websocket.send_json({
+                                "type": "bubble",
+                                "content": part,
+                                "index": idx,
+                                "total": len(parts),
+                            })
+                        await websocket.send_json({
+                            "type": "response",
+                            "content": response,
+                            "bubbles": parts,
+                        })
+                        continue
+
                 await websocket.send_json(
                     {"type": "response", "content": response}
                 )

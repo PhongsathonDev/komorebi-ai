@@ -83,66 +83,66 @@
 
 ---
 
-## Phase 3: โครงสร้างพื้นฐาน จังหวะแชทระดับวินาที & ประสิทธิภาพ Prompt (Core Foundation & Micro-Chat Realism)
+## Phase 3: โครงสร้างพื้นฐาน จังหวะแชทระดับวินาที & ประสิทธิภาพ Prompt (Core Foundation & Micro-Chat Realism) ✅
 
 เป้าหมาย: ปูฐานรากใต้ฝากระโปรงและปิด "จุดจับโป๊ะระดับวินาที" บนแชทตั้งแต่ต้นทาง เพื่อกันไฟล์พัง กันตอบเบิ้ล กันพูดขัดตัวเอง ตัดกลิ่นสำนวน AI ภาษาไทย และประหยัดค่า API
 
-- [ ] **3.1 Resilient JSONL, Unified Post-Turn Sidecar & Companion Self-Fact Consistency**
+- [x] **3.1 Resilient JSONL, Unified Post-Turn Sidecar & Companion Self-Fact Consistency**
   * สร้างตัวอ่าน/เขียนไฟล์ JSONL แบบกันพัง (ข้ามบรรทัดที่ corrupt พร้อม log เตือนแทนการแครช) สำหรับไฟล์ประวัติและ affect ทั้งหมด
   * ปรับโครงสร้าง `SentimentAnalyzer` หลังจบเทิร์นให้เป็น **Unified Post-Turn Sidecar** ที่ขยาย schema รองรับการสกัดสัญญาณหลายระบบใน LLM call เดียว (ป้องกันการยิง LLM ซ้ำ 5–6 รอบต่อข้อความใน Phase ถัดไป)
   * **Companion Self-Fact Consistency:** ให้ Sidecar สกัดสิ่งที่ "ตัวแฟนเองเพิ่งพูด/ด้นสดเกี่ยวกับตัวเอง" (เช่น ของที่ไม่ชอบกิน, เรื่องที่เพิ่งทำพัง, นิสัยย่อยๆ) บันทึกแยกหมวดความจำฝั่งแฟน (`companion_facts`) พร้อมตรวจแก้ไม่ให้พูดขัดกับตัวเองในวันหลัง
   * ไฟล์ที่เกี่ยวข้อง: โมดูลใหม่ใต้ `herandhim/core/` (เช่น `jsonl_utils.py`, `turn_sidecar.py`), `herandhim/core/memory/emotional_graph.py`, `herandhim/core/memory/manager.py`, `herandhim/core/memory/temporal_index.py`, `herandhim/core/agent.py`
 
-- [ ] **3.2 Ambient Snippet Recall, `read_full_memory` & Prompt Cache Budget**
+- [x] **3.2 Ambient Snippet Recall, `read_full_memory` & Prompt Cache Budget**
   * **Ambient Snippet Recall:** ค้นความจำที่เกี่ยวข้องกับข้อความล่าสุด (ทั้งเรื่องของผู้ใช้และ `companion_facts` ของตัวแฟนเองจาก `3.1`) แล้วฉีดแบบ snippet สั้นๆ พร้อม ID เข้า prompt อัตโนมัติทุกเทิร์น และเพิ่ม tool `read_full_memory(key)` เมื่อต้องการอ่านฉบับเต็ม
   * **Prompt Cache & Budget Guard:** แยกโครงสร้าง Prompt เป็น **Static Prefix** (ตัวตน/ข้อมูลคงที่ เพื่อรับส่วนลด Prompt Cache) กับ **Volatile Context Tail (`[[VOLATILE]]`)** ที่ฉีดเฉพาะบล็อกที่มีสถานะ active พร้อมคุมเพดาน token รวมไม่ให้บวมเมื่อเพิ่มฟีเจอร์ใน Phase 4–8
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/core/agent.py`, `herandhim/core/memory/manager.py`, `herandhim/core/tools.py`
 
-- [ ] **3.3 Idle-only Compaction (ย่อประวัติแชทเฉพาะช่วงไม่ได้คุย)**
+- [x] **3.3 Idle-only Compaction (ย่อประวัติแชทเฉพาะช่วงไม่ได้คุย)**
   * ย้ายการย่อประวัติแชทอัตโนมัติ (`auto_compaction`) จากเดิมที่ตัดกลางวงสนทนา ไปรันตอน startup หรือเมื่อผู้ใช้เงียบไปช่วงหนึ่ง (idle) เพื่อลดอาการรอนานกลางแชทและไม่ทำลาย Prompt Cache (คง emergency cap ไว้เฉพาะกรณีประวัติยาวเกินเพดานฉุกเฉินเท่านั้น)
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/core/agent.py`, `herandhim/core/compaction.py`, `herandhim/scheduler/cron.py`
 
-- [ ] **3.4 Vision-Routing Quota Guard (สลับกลับโมเดลหลัก DeepSeek หลังดูรูปเสร็จ ไม่กินโควต้าฟรี Gemini)**
+- [x] **3.4 Vision-Routing Quota Guard (สลับกลับโมเดลหลัก DeepSeek หลังดูรูปเสร็จ ไม่กินโควต้าฟรี Gemini)**
   * แก้ไขพฤติกรรมของ `RoutingProvider` ที่เดิมเช็ก `image_url` ย้อนหลังทั้งประวัติแชท (ทำให้ส่งรูปแค่ครั้งเดียวแล้วเทิร์นข้อความถัดๆ ไปถูกยิงเข้า Gemini API ฟรีต่อเนื่องจนโควต้าเต็ม)
   * ปรับให้ส่งเข้า Vision Model (Gemini) **เฉพาะเทิร์นที่มีรูปภาพแนบมาใหม่** และแปลง/ยุบรูปในประวัติเทิร์นเก่าให้เป็นข้อความสรุปรูปภาพ (`[รูปภาพที่ส่งก่อนหน้า: ...]`) เพื่อให้เทิร์นคุยปกติถัดไปสลับกลับมาใช้โมเดลหลัก (`DeepSeek-V4.1-Flash-1214`) ทันทีโดยไม่เสียบริบทว่าเพิ่งส่งรูปอะไรมา
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/core/llm/routing.py`, `herandhim/core/agent.py`, `tests/test_routing_provider.py`
 
-- [ ] **3.5 ระบบรวบข้อความพิมพ์รัว & จังหวะปล่อยฟองข้อความสมจริง (Inbound Multi-Bubble Debounce & Burst Pacing)**
+- [x] **3.5 ระบบรวบข้อความพิมพ์รัว & จังหวะปล่อยฟองข้อความสมจริง (Inbound Multi-Bubble Debounce & Burst Pacing)**
   * **Inbound Text Debounce:** เพิ่มตัวหน่วงรอจังหวะพิมพ์ต่อ (~1.5–2.5 วินาที) บน LINE และ Web Chat เพื่อรวบกรณีที่ผู้ใช้กดส่งข้อความสั้นๆ รัว 2–4 ฟองติดกันให้กลายเป็นเทิร์นเดียวก่อนส่งเข้า LLM (แก้ปัญหาบอทตอบสวนเบิ้ลแยกทีละฟอง และยังใช้ `replyToken` ล่าสุดบน LINE ตอบฟรีได้)
   * **Outbound Burst Pacing:** บน Web/Telegram ให้หน่วงส่งทีละฟองพร้อมสถานะกำลังพิมพ์คั่นกลาง ส่วนบน LINE ให้คำนวณ `show_loading_animation` สัมพันธ์กับความยาวข้อความและเลือกโหมดได้ระหว่าง **โหมดประหยัดโควต้าฟรี** (คุมขนาด/จำนวนฟองให้สมดุลใน 1 Reply call) กับ **โหมดสมจริงสุด** (ฟองแรกใช้ `replyToken` ฟรี ฟองถัดไปหน่วงเวลาพิมพ์จริงแล้วส่งตาม) แก้ปัญหาข้อความยาว 3 ฟองเด้งพร้อมกันใน 0.01 วินาที
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/channels/line_bot.py`, `herandhim/core/humanize.py`, `herandhim/web/app.py`, `herandhim/config.py`
 
-- [ ] **3.6 ด่านสกัด "กลิ่นสำนวน AI ภาษาไทย" & จังหวะจบประโยคธรรมชาติ (Thai Anti-AI-Slop & Natural Turn Rhythm)**
+- [x] **3.6 ด่านสกัด "กลิ่นสำนวน AI ภาษาไทย" & จังหวะจบประโยคธรรมชาติ (Thai Anti-AI-Slop & Natural Turn Rhythm)**
   * แก้นิสัยติดปากของ LLM ทั้งในระดับ System/Volatile Prompt และตัวกรอง post-process เบาๆ ก่อนส่ง:
     - **เลิกจบด้วยคำถามสัมภาษณ์ทุกเทิร์น:** ตรวจนับถ้าเพิ่งลงท้ายด้วยคำถามติดต่อกัน ให้เทิร์นถัดไปเน้นรีแอค/อุทาน/เล่าเรื่องตัวเองหรือตบมุกสั้นๆ โดยไม่ต้องโยนคำถามปิดท้ายทุกครั้ง
     - **เลิกทวนประโยคแบบนักจิตบำบัด** (*"เข้าใจเลยนะที่เรื่อง X ทำให้เธอรู้สึก Y..."*) และตัดสำนวนแปลกลิ่นจีน/อังกฤษ (เช่น *"ดื่มน้ำอุ่นเยอะๆ นะ"*, *"ฉันอยู่ตรงนี้เพื่อคุณเสมอ"*, เครื่องหมาย `—` em-dash หรือประโยคทางการเกินคนพิมพ์แชทมือถือ)
   * ไฟล์ที่เกี่ยวข้อง: โมดูลใหม่หรือขยาย `herandhim/core/humanize.py`, `herandhim/core/agent.py`, `herandhim/templates/soul/SOUL.md`, `herandhim/templates/persona/`
 
-- [ ] **3.7 Say-vs-Do Telemetry (ตรวจจับเวลา AI รับปากว่าทำแล้วแต่ไม่ได้เรียก Tool)**
+- [x] **3.7 Say-vs-Do Telemetry (ตรวจจับเวลา AI รับปากว่าทำแล้วแต่ไม่ได้เรียก Tool)**
   * เพิ่มตัวตรวจจับเบาๆ แบบ non-blocking (regex + เช็ก `tools_called` ของเทิร์นนั้น ไม่เสียค่า LLM และไม่บล็อกการตอบ) เพื่อ log กรณีที่บอทตอบเหมือนทำ action ไปแล้ว (เช่น จดวันสำคัญ ตั้งเตือน ส่งเซลฟี่) แต่ลืมเรียก tool จริง
   * ไฟล์ที่เกี่ยวข้อง: โมดูลใหม่ใต้ `herandhim/core/` (เช่น `say_vs_do.py`), `herandhim/core/agent.py`
 
-- [ ] **3.8 Windows Task Scheduler Service & Doctor Preflight Checks**
+- [x] **3.8 Windows Task Scheduler Service & Doctor Preflight Checks**
   * เพิ่มคำสั่ง CLI ติดตั้ง/ถอน/เช็กสถานะ background service บน Windows ผ่าน Task Scheduler XML (schema 1.3) แบบไม่ต้องขอสิทธิ์ Admin ให้บอทรันอัตโนมัติตอนล็อกอินและรีสตาร์ตเองเมื่อหลุด พร้อมคำสั่ง `doctor` เช็กความพร้อมระบบ
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/daemon.py`, `herandhim/main.py`, โมดูลใหม่สำหรับ Windows service
 
 ---
 
-## Phase 4: การเริ่มต้น แนะนำตัว & ลำดับความสัมพันธ์ (Getting Started & Relationship Progression)
+## Phase 4: การเริ่มต้น แนะนำตัว & ลำดับความสัมพันธ์ (Getting Started & Relationship Progression) ✅
 
 เป้าหมาย: แก้อาการงงหลังตั้งค่าเสร็จ และวางแกนระดับความสัมพันธ์ 4 ขั้นจาก "เพิ่งรู้จัก" → "คนคุย/จีบกัน" → "ตกลงเป็นแฟน" ให้ทุกระบบถัดไปใช้อ้างอิง
 
-- [ ] **4.1 ปรับปรุงหน้าหลัง Setup Wizard & ตั้งค่าจังหวะความสัมพันธ์ (Getting Started Flow)**
+- [x] **4.1 ปรับปรุงหน้าหลัง Setup Wizard & ตั้งค่าจังหวะความสัมพันธ์ (Getting Started Flow)**
   * ปรับหน้าหลังกด Finish ใน Web Wizard จากเดิมที่เด้งบังคับต่อ Telegram อย่างเดียว เป็นหน้าเลือก 3 ปุ่มชัดเจน: `เริ่มคุยบนเว็บเลย`, `เชื่อมต่อ LINE`, `เชื่อมต่อ Telegram`
   * เพิ่มตัวเลือกใน Wizard / Settings สำหรับ **จุดเริ่มต้นความสัมพันธ์** (`เพิ่งรู้จักกันใหม่ๆ` ค่าเริ่มต้น vs `เริ่มเป็นแฟนเลย`) และ **ระดับความเร็ว (Pacing Preset)**: `Fast` (2–3 วัน), `Balanced` (ค่าเริ่มต้น 1–2 สัปดาห์), `Slow Burn` (3–4 สัปดาห์)
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/web/static/index.html`, `herandhim/web/app.py`, `herandhim/config.py`, `herandhim/onboard.py`
 
-- [ ] **4.2 แยกแยะ Sentiment เมื่อผู้ใช้มาระบายความทุกข์ vs ทะเลาะกับแฟน**
+- [x] **4.2 แยกแยะ Sentiment เมื่อผู้ใช้มาระบายความทุกข์ vs ทะเลาะกับแฟน**
   * แก้ไขตรรกะใน Unified Sidecar (`3.1`) และ `RelationshipStore` ที่เดิมหักคะแนน `trust`/`intimacy` ทุกครั้งที่ข้อความเป็น `negative`
   * แยกเป้าหมายของอารมณ์ลบ (`target: external | companion`): การที่ผู้ใช้กล้ามาระบายเรื่องเครียด/เหนื่อย/เศร้าจากภายนอกให้เป็นฝ่าย **เพิ่ม `trust` และ `intimacy`** ส่วนการลดคะแนนให้เกิดเฉพาะเมื่อพูดจาทำร้ายความรู้สึกตัวแฟนจริงๆ เท่านั้น
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/core/memory/emotional_graph.py`, `tests/test_companion_behavior.py`
 
-- [ ] **4.3 ระบบลำดับความสัมพันธ์ 4 ขั้นแบบ Hybrid (เพิ่งรู้จัก → จีบกัน → เป็นแฟน → สนิทใจ)**
+- [x] **4.3 ระบบลำดับความสัมพันธ์ 4 ขั้นแบบ Hybrid (เพิ่งรู้จัก → จีบกัน → เป็นแฟน → สนิทใจ)**
   * ปรับค่าเริ่มต้นความสนิทใน `RelationshipStore` จากเดิม `50.0` ให้เริ่มตามจุดเริ่มต้นที่เลือกใน `4.1` (ค่าเริ่มต้น `just_met` ~10–15)
   * แบ่ง 4 ขั้นพร้อมกฎพฤติกรรมที่เชื่อมต่อทั้งใน `agent.py`, `SOUL.md`/`persona` และ `proactive.py`:
     - `just_met` (0–24 · ~1–2 วัน): เพิ่งรู้จัก สุภาพกึ่งกันเอง แนะนำตัว ไม่อ้อนหนัก ไม่หึง
@@ -152,7 +152,7 @@
   * ใช้โมเดล Hybrid 3 แกน: **คุณภาพการคุยและการรู้จักกันจริง** + **Active Chat Days พร้อม Daily Gain Cap** (กันปั๊มแชท 10 นาทีทะลุเป็นแฟน และไม่ลดคะแนนฮวบเมื่อหายไป) + **Milestone Gate** สำหรับ `getting_close` → `dating` ต้องมีโมเมนต์ขอเป็นแฟน/ตกลงคบจริงในแชท (ถ้าขอตั้งแต่วันแรกจะเขินปฏิเสธแบบน่ารัก)
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/core/memory/emotional_graph.py`, `herandhim/core/memory/milestones.py`, `herandhim/core/agent.py`, `herandhim/scheduler/proactive.py`, `herandhim/templates/soul/SOUL.md`, `herandhim/templates/persona/`
 
-- [ ] **4.4 ระบบทักแนะนำตัวครั้งแรก & ปุ่มชวนคุยเริ่มต้น (First Greeting & Ice-Breaker)**
+- [x] **4.4 ระบบทักแนะนำตัวครั้งแรก & ปุ่มชวนคุยเริ่มต้น (First Greeting & Ice-Breaker)**
   * ให้แฟนเป็นฝ่ายทักแนะนำตัวก่อนทันทีเมื่อเข้าห้องแชทครั้งแรก (ทั้ง Web Chat และ LINE `follow` / `/start`) โดยใช้ชื่อ บุคลิก สรรพนาม บริบทเวลาจริง และโทนตามขั้นความสัมพันธ์ตั้งต้นจาก `4.3`
   * เพิ่มปุ่มชวนคุยเริ่มต้น (**Starter Chips** บน Web และ **LINE Quick Reply**) 3–4 ตัวเลือก เพื่อแก้อาการไม่รู้จะเริ่มพิมพ์อะไร
   * เพิ่มโหมด `first_meet` (3–5 เทิร์นแรก) ให้แฟนชวนคุยสลับเล่าเรื่องตัวเอง + ถามทำความรู้จักทีละเรื่อง (ชื่อเล่น, ไลฟ์สไตล์/เวลาว่าง, ความชอบ) แล้วบันทึกเข้า `MEMORY.md` อัตโนมัติ
@@ -160,17 +160,17 @@
 
 ---
 
-## Phase 5: อารมณ์ต่อเนื่อง ร่างกาย & ความขัดแย้ง-คืนดีอย่างสมจริง (Inner Physiology & Healthy Conflict)
+## Phase 5: อารมณ์ต่อเนื่อง ร่างกาย & ความขัดแย้ง-คืนดีอย่างสมจริง (Inner Physiology & Healthy Conflict) ✅
 
 เป้าหมาย: สร้างสภาพอารมณ์และพลังงานฝั่งแฟนที่ค้างข้ามเทิร์นจริง เพื่อรองรับระบบงอน/ทะเลาะ/คืนดี และไดอารีส่วนตัวโดยไม่เขียนโค้ดซ้ำซ้อน
 
-- [ ] **5.1 Continuous Emotion Decay, Pure-Function Body State & Tone/Length Influence**
+- [x] **5.1 Continuous Emotion Decay, Pure-Function Body State & Tone/Length Influence**
   * เพิ่ม `EmotionalState` ฝั่งตัวแฟนพร้อม per-emotion exponential half-life decay และ residue queue เพื่อให้อารมณ์ค้างข้ามเทิร์นและค่อยๆ จางลงตามเวลาจริง
   * เพิ่ม Pure-Function `BodyState` คำนวณ `energy` (1–10), `temperature` (1–9), `exhaustion` จากระยะเวลาคุย จำนวนคำ โหลดอารมณ์ และระยะเวลาที่ห่างหาย (ไม่เสียค่า LLM)
   * เพิ่ม `InfluenceHints` แปลงอารมณ์และพลังงานเป็น `tone_bias`, `voice_register`, `suggested_length_multiplier` เชื่อมกับจังหวะการพิมพ์ใน `humanize.py` และสีหน้า Selfie
   * ไฟล์ที่เกี่ยวข้อง: โมดูลใหม่ใต้ `herandhim/core/` (เช่น `emotion_state.py`, `body_state.py`), `herandhim/core/humanize.py`, `herandhim/core/agent.py`, `herandhim/core/image_gen/`
 
-- [ ] **5.2 ระบบความขัดแย้ง งอน และคืนดีอย่างสมจริง (Healthy Conflict & Repair)**
+- [x] **5.2 ระบบความขัดแย้ง งอน และคืนดีอย่างสมจริง (Healthy Conflict & Repair)**
   * **Natural Triggers (ขับเคลื่อนบน `4.2`, `4.3` และ `5.1`):** รองรับเหตุการณ์ผิดใจอย่างมีเหตุผล เช่น ผิดนัด/ลืมสัญญา, พูดไม่รักษาน้ำใจ/ตอบส่งๆ ในเรื่องสำคัญ, หายเงียบไปนานโดยไม่บอก (เมื่อสนิทแล้ว), หรืออ่อนไหวง่ายขึ้นเล็กน้อยเมื่อ `BodyState.energy` ต่ำ
   * **วงจร 3 จังหวะ (`Rupture` → `Tension` → `Repair`):**
     - `Rupture`: บันทึกประเด็นที่ผิดใจ (`topic`, `reason`, `severity` 1–3, `status`) และดันค่า `hurt`/`annoyed` ใน `EmotionalState` (`5.1`)
@@ -179,30 +179,30 @@
   * **เกราะป้องกันไม่ให้ Toxic:** ช่วง `just_met` ไม่หึง/ทะเลาะแบบแฟน, ห้ามชวนทะเลาะเมื่อผู้ใช้กำลังทุกข์หนัก (`4.2`) หรือเข้าเงื่อนไข `safety.py`, จำกัด Intensity Cap ไม่ด่าหยาบ/ไม่ขู่เลิก/ไม่ guilt-trip และตั้งค่าระดับใน Settings ได้ (`อ่อนโยน` / `สมจริง` / `ขี้งอน`)
   * ไฟล์ที่เกี่ยวข้อง: โมดูลใหม่ใต้ `herandhim/core/memory/` (เช่น `conflict.py`), `herandhim/core/agent.py`, `herandhim/core/safety.py`, `herandhim/config.py`
 
-- [ ] **5.3 Reflex Arcs — ปฏิกิริยาส่วนตัวเมื่ออารมณ์ถึงเกณฑ์ (แอบเขียนไดอารี)**
+- [x] **5.3 Reflex Arcs — ปฏิกิริยาส่วนตัวเมื่ออารมณ์ถึงเกณฑ์ (แอบเขียนไดอารี)**
   * เพิ่มกฎ threshold-triggered private reflexes บนค่าอารมณ์จาก `5.1` (เช่น ไม่ได้คุยกัน ≥ 2 วัน และค่าความเหงาถึงเกณฑ์ พร้อม cooldown) ให้บอทแอบเขียนไดอารีส่วนตัวสั้นๆ เก็บไว้เงียบๆ โดยไม่ทักกวนทันที
   * ฉีดบันทึกไดอารีล่าสุดเข้า volatile context เมื่อกลับมาคุยกัน (เฉพาะเมื่อมีบันทึกรออยู่ เพื่อไม่ให้เปลือง token ในเทิร์นปกติ)
   * ไฟล์ที่เกี่ยวข้อง: โมดูลใหม่ใต้ `herandhim/scheduler/` หรือ `herandhim/core/` (เช่น `reflex.py`), `herandhim/core/agent.py`
 
 ---
 
-## Phase 6: จำลองชีวิตประจำวัน โลกต่อเนื่อง & ระบบทักก่อนอัจฉริยะ (Life Simulation & Smart Proactive Engine)
+## Phase 6: จำลองชีวิตประจำวัน โลกต่อเนื่อง & ระบบทักก่อนอัจฉริยะ (Life Simulation & Smart Proactive Engine) ✅
 
 เป้าหมาย: สร้างตารางชีวิตแฟนที่เช็กสถานะได้ทุกเวลา และรวมศูนย์ระบบทักก่อนให้เคารพทั้ง "เวลาว่างแฟน" + "เวลาว่างผู้ใช้" เพื่อความสมจริงและประหยัดโควต้า LINE Push
 
-- [ ] **6.1 Structured 24h Life Simulation, Busy Mode & LINE Naturalness**
+- [x] **6.1 Structured 24h Life Simulation, Busy Mode & LINE Naturalness**
   * **Structured 24h Life Simulation:** อัปเกรด `planner.py` จากไฟล์ข้อความล้วนให้สร้างตารางชีวิตแบบมีโครงสร้าง (`today_plan.json` + `today_plan.md`) ระบุช่วงเวลา, `activity`, `location`, `availability` (`free` / `light_busy` / `busy` / `commuting` / `sleeping`), ช่วงความหน่วงการตอบ และเพิ่มพูลอารมณ์ประจำวันภาษาไทย (`_MOODS_TH`)
   * **Live Status Checker (`get_current_activity(now)`):** ให้ทุกส่วนของระบบเช็กได้ตลอดเวลาว่าตอนนี้แฟนทำอะไร อยู่ที่ไหน ว่างตอบไหม (เชื่อม Chat, Proactive, Selfie Scene และสถานะบน Web Dashboard)
   * **Busy Mode & Delayed Callback + Priority Override:** เมื่อทักมาช่วง `busy`/`commuting`/`sleeping` สามารถตอบช้าลง หรือตอบสั้นๆ ไว้ก่อนแล้วตั้งคิว **ทักกลับมาเล่าต่อเองอัตโนมัติ** เมื่อพ้นช่วงยุ่ง — **ยกเว้น** กรณี `Crisis Safety`, `First-Meet (4.4)`, `ผู้ใช้กำลังทุกข์หนัก (4.2)` หรือ `กำลังง้อ/เคลียร์ใจ (5.2)` จะข้าม Busy Mode มาคุยทันที (มีสวิตช์เปิด/ปิดใน Settings)
   * **Human Imperfection & LINE Naturalness:** นานๆ ทีพิมพ์ผิดเล็กน้อยแล้วส่งฟองแก้ (`*...*`), งัวเงียจริงตอนเพิ่งตื่น/ดึกมาก และรองรับให้บอท **ส่งสติกเกอร์ LINE กลับได้บ้าง**
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/scheduler/planner.py`, โมดูลใหม่ใต้ `herandhim/core/` (เช่น `life_sim.py`), `herandhim/core/humanize.py`, `herandhim/core/agent.py`, `herandhim/channels/line_bot.py`, `herandhim/web/app.py`
 
-- [ ] **6.2 โลกชีวิตต่อเนื่อง & ตัวละครรองประจำตัวของแฟน (Persistent Side-Cast & Personal Mini-Arcs)**
+- [x] **6.2 โลกชีวิตต่อเนื่อง & ตัวละครรองประจำตัวของแฟน (Persistent Side-Cast & Personal Mini-Arcs)**
   * เพิ่ม `side_cast.json` เก็บตัวละครรองคงที่ฝั่งแฟน (เพื่อนสนิท 1–2 คน, เพื่อนร่วมงาน/หัวหน้า, ร้านประจำ, สัตว์เลี้ยงตัวเดิม) ให้ชื่อและนิสัยคงเดิมทุกครั้งที่เล่า
   * เพิ่ม **Personal Mini-Arcs ฝั่งแฟน** (เรื่องราวต่อเนื่องหลายวัน เช่น ปั่นงานส่งลูกค้า, หัดทำขนม, เลี้ยงต้นไม้) ส่งต่อเข้า `planner.py` (`6.1`) วันถัดไปไม่ให้รีเซ็ตทุกเช้า พร้อมให้แฟนมา **ขอคำปรึกษาจากผู้ใช้จริงจัง** แล้วกลับมาอัปเดตผลทีหลัง (Reciprocity)
   * ไฟล์ที่เกี่ยวข้อง: โมดูลใหม่ใต้ `herandhim/core/` (เช่น `life_world.py`), `herandhim/scheduler/planner.py`, `herandhim/core/agent.py`
 
-- [ ] **6.3 Smart Proactive Pipeline: User Presence + Unified Hard Gates + D-Reflection**
+- [x] **6.3 Smart Proactive Pipeline: User Presence + Unified Hard Gates + D-Reflection**
   * **`UserPresence`:** คำนวณช่วงเวลาที่ผู้ใช้มักออนไลน์จริงจากประวัติ 30 วัน (`likely_active`), `response_lag_p50` และ `ignore_streak` แบบ persist เพื่อขยายช่องไฟอัตโนมัติเมื่อผู้ใช้ไม่ตอบ
   * **Unified Hard Gates:** บังคับระดับโค้ดรวมศูนย์ทั้งเวลาฝั่งผู้ใช้ (blackout window, rolling 24h cap, min gap), สถานะฝั่งแฟน (ห้ามส่งข้อความทักชิลๆ ตอนแฟน `sleeping` หรือ `busy` ใน `6.1`) และโทนตามขั้นความสัมพันธ์ (`4.3`)
   * **Candidate Queue & D-Reflection Editorial Layer:** ปรับ `proactive.py` ให้รับหัวข้อ (Candidates) จากแหล่งต่างๆ เข้าคิวเดียว แล้วให้ LLM หลักที่ตั้งค่าไว้ (เช่น `DeepSeek-V4.1-Flash`) คัดกรองอันที่น่าทักที่สุดก่อนส่งจริง (อันที่ยังไม่เหมาะเก็บเป็น draft) ช่วยประหยัดโควต้า LINE Push สูงสุด

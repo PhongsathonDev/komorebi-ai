@@ -257,6 +257,79 @@ def line_monthly_push_cap() -> int:
     )
 
 
+def line_text_debounce_sec() -> float:
+    """Inbound multi-bubble text debounce window on LINE (seconds, default 1.8)."""
+    raw = get("channels", "line", "textDebounceSec", env="LINE_TEXT_DEBOUNCE_SEC", default=1.8)
+    try:
+        return max(0.0, float(1.8 if raw is None else raw))
+    except (TypeError, ValueError):
+        return 1.8
+
+
+def line_burst_mode() -> str:
+    """Outbound LINE bubble pacing mode: 'economy' (default) or 'realistic'."""
+    val = get_str("channels", "line", "burstMode", env="LINE_BURST_MODE", default="economy").strip().lower()
+    return val if val in ("economy", "realistic") else "economy"
+
+
+def web_text_debounce_sec() -> float:
+    """Inbound multi-bubble text debounce window on WebSocket chat (seconds, default 1.5)."""
+    raw = get("web", "textDebounceSec", env="HERANDHIM_WEB_TEXT_DEBOUNCE_SEC", default=1.5)
+    try:
+        return max(0.0, float(1.5 if raw is None else raw))
+    except (TypeError, ValueError):
+        return 1.5
+
+
+def web_burst_pacing() -> bool:
+    """Whether WebSocket chat emits staggered bubble frames for multi-bubble replies."""
+    return get_bool("web", "burstPacing", default=True)
+
+
+def relationship_start_mode() -> str:
+    """Initial relationship stage on first setup: 'just_met' (default) or 'dating'."""
+    val = get_str(
+        "relationship", "startMode", env="HERANDHIM_RELATIONSHIP_START_MODE", default="just_met",
+    ).strip().lower()
+    return val if val in ("just_met", "dating") else "just_met"
+
+
+def relationship_pacing() -> str:
+    """Relationship progression pacing preset: 'fast', 'balanced' (default), or 'slow_burn'."""
+    val = get_str(
+        "relationship", "pacing", env="HERANDHIM_RELATIONSHIP_PACING", default="balanced",
+    ).strip().lower()
+    return val if val in ("fast", "balanced", "slow_burn") else "balanced"
+
+
+def conflict_sensitivity() -> str:
+    """Conflict / pouting sensitivity preset: 'gentle', 'realistic' (default), or 'sensitive'."""
+    val = get_str(
+        "relationship", "conflictSensitivity", env="HERANDHIM_CONFLICT_SENSITIVITY", default="realistic",
+    ).strip().lower()
+    return val if val in ("gentle", "realistic", "sensitive") else "realistic"
+
+
+def busy_mode_enabled() -> bool:
+    """Whether structured Busy/Sleeping Mode reply pacing & delayed callbacks are enabled."""
+    return get_bool("life", "busyMode", env="HERANDHIM_BUSY_MODE", default=True)
+
+
+def human_imperfection_enabled() -> bool:
+    """Whether occasional human typo+correction bubbles are enabled."""
+    return get_bool("life", "humanImperfection", env="HERANDHIM_HUMAN_IMPERFECTION", default=True)
+
+
+def line_send_stickers() -> bool:
+    """Whether the companion occasionally attaches LINE stickers on replies."""
+    return get_bool("channels", "line", "sendStickers", env="LINE_SEND_STICKERS", default=True)
+
+
+def proactive_d_reflection() -> bool:
+    """Whether the D-Reflection editorial gate filters proactive candidates via LLM."""
+    return get_bool("proactive", "dReflection", env="HERANDHIM_PROACTIVE_D_REFLECTION", default=True)
+
+
 # ── Web dashboard exposure ───────────────────────────────────────────────────
 #
 # The dashboard drives the agent, which can run shell commands and read the
@@ -364,3 +437,5 @@ def reset() -> None:
     global _config, _config_path
     _config = None
     _config_path = None
+    _configs.clear()
+    _config_paths.clear()

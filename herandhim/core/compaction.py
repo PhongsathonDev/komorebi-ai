@@ -91,15 +91,15 @@ def estimate_tokens(messages: list[dict]) -> int:
 
 def persist_compaction(summary: str, message_count: int, log_path: str | None = None) -> None:
     """Append one compaction entry to the JSONL audit log."""
+    from .jsonl_utils import append_jsonl
+
     log_path = log_path or _compaction_log_file()
-    os.makedirs(os.path.dirname(log_path), exist_ok=True)
     entry = {
         "ts": datetime.now(timezone.utc).isoformat(),
         "summarised_messages": message_count,
         "summary": summary,
     }
-    with open(log_path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    append_jsonl(log_path, entry)
     logger.debug("[Compaction] Persisted to %s", log_path)
 
 
@@ -294,3 +294,71 @@ def compact(
     new_messages = system_msgs + [summary_system_msg] + to_keep
 
     return new_messages, summary
+
+
+# ── Idle-only compaction scheduler (3.3) ──────────────────────────────────────
+
+def run_idle_compactions(session_manager, *, idle_minutes: float = 15.0) -> int:
+    """Inspect active sessions and compact those idle past *idle_minutes*."""
+    if session_manager is None:
+        return 0
+    compacted = 0
+    for sid in list(session_manager.list_sessions()):
+        agent = session_manager.get(sid)
+        if agent is None or not hasattr(agent, "maybe_idle_compact"):
+            continue
+        try:
+            if agent.maybe_idle_compact(idle_minutes=idle_minutes):
+                save_fn = getattr(agent, "_save", None)
+                if callable(save_fn):
+                    save_fn()
+                compacted += 1
+        except Exception as exc:
+            logger.debug("[Compaction] Idle compaction failed for %s: %s", sid, exc)
+    return compacted
+
+
+def register_idle_compaction(
+    scheduler,
+    session_manager,
+    *,
+    interval_minutes: int = 10,
+    idle_minutes: float = 15.0,
+) -> bool:
+    """Register periodic idle-only compaction on an APScheduler instance."""
+    if scheduler is None or session_manager is None:
+        return False
+    try:
+        from apscheduler.triggers.interval import IntervalTrigger
+
+        async def _tick() -> None:
+            import asyncio
+            loop = asyncio.get_running_loop()
+            for sid in list(session_manager.list_sessions()):
+                is_locked_fn = getattr(session_manager, "is_locked", None)
+                if callable(is_locked_fn) and is_locked_fn(sid):
+                    continue
+                agent = session_manager.get(sid)
+                if agent is None or not hasattr(agent, "maybe_idle_compact"):
+                    continue
+                try:
+                    async with session_manager.acquire(sid):
+                        def _compact_one() -> None:
+                            if agent.maybe_idle_compact(idle_minutes=idle_minutes):
+                                save_fn = getattr(agent, "_save", None)
+                                if callable(save_fn):
+                                    save_fn()
+                        await loop.run_in_executor(None, _compact_one)
+                except Exception as exc:
+                    logger.debug("[Compaction] Idle compaction failed for %s: %s", sid, exc)
+
+        scheduler.add_job(
+            _tick,
+            trigger=IntervalTrigger(minutes=max(1, int(interval_minutes))),
+            id="idle_compaction",
+            replace_existing=True,
+        )
+        return True
+    except Exception as exc:
+        logger.warning("[Compaction] Could not register idle_compaction job: %s", exc)
+        return False
