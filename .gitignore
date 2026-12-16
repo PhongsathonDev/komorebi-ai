@@ -173,3 +173,7 @@ context/
 ~/.herandhim/
 Gemini_Generated_Image_*
 
+# Verification harness state & proof artifacts
+.verification-state/
+.verification-evidence/
+
