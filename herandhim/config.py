@@ -222,6 +222,41 @@ def per_group_isolation() -> bool:
     return get_bool("isolation", "perGroup", default=True)
 
 
+# ── LINE Messaging API channel ────────────────────────────────────────────────
+
+
+def line_channel_secret() -> str:
+    """LINE channel secret (``channels.line.channelSecret`` / ``LINE_CHANNEL_SECRET``)."""
+    return get_str("channels", "line", "channelSecret", env="LINE_CHANNEL_SECRET", default="").strip()
+
+
+def line_channel_access_token() -> str:
+    """LINE channel access token (``channels.line.channelAccessToken`` / ``LINE_CHANNEL_ACCESS_TOKEN``)."""
+    return get_str(
+        "channels", "line", "channelAccessToken", env="LINE_CHANNEL_ACCESS_TOKEN", default="",
+    ).strip()
+
+
+def line_allowed_users() -> list[str]:
+    """Allowlisted LINE user IDs (``channels.line.allowedUsers`` / ``LINE_ALLOWED_USERS``)."""
+    raw = get_list("channels", "line", "allowedUsers", env="LINE_ALLOWED_USERS")
+    return [str(u).strip() for u in raw if str(u).strip()]
+
+
+def line_public_base_url() -> str:
+    """Public HTTPS base URL for LINE media replies (``channels.line.publicBaseUrl`` / ``LINE_PUBLIC_BASE_URL``)."""
+    return get_str(
+        "channels", "line", "publicBaseUrl", env="LINE_PUBLIC_BASE_URL", default="",
+    ).strip().rstrip("/")
+
+
+def line_monthly_push_cap() -> int:
+    """Monthly LINE Push API cap (default 180; <= 0 disables cap)."""
+    return get_int(
+        "channels", "line", "monthlyPushCap", env="LINE_MONTHLY_PUSH_CAP", default=180,
+    )
+
+
 # ── Web dashboard exposure ───────────────────────────────────────────────────
 #
 # The dashboard drives the agent, which can run shell commands and read the

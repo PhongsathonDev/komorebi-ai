@@ -127,6 +127,8 @@ def create_app(
     app.add_api_route("/api/access/lock", access_lock, methods=["POST"])
     app.add_api_route("/api/user/telegram", _api_user_telegram_get, methods=["GET"])
     app.add_api_route("/api/user/telegram", _api_user_telegram_save, methods=["POST"])
+    app.add_api_route("/api/user/line", _api_user_line_get, methods=["GET"])
+    app.add_api_route("/api/user/line", _api_user_line_save, methods=["POST"])
     app.add_api_route("/webhook/line", _webhook_line, methods=["POST"])
     app.add_api_route("/media/line/{token}", _serve_line_media, methods=["GET"])
     app.add_api_route("/api/setup/options", _api_setup_options, methods=["GET"])
@@ -294,6 +296,110 @@ async def _api_user_telegram_save(request: Request):
         "ok": True, "hasToken": bool(token),
         "hotStatus": hot_status, "note": note,
     })
+
+
+async def _api_user_line_get(request: Request):
+    """Return LINE configuration status, push quota, and webhook path (never echoes secrets)."""
+    from ..channels.line_bot import LinePushQuota
+    from ..core import local_settings
+
+    info = local_settings.get_line()
+    info["pushQuota"] = LinePushQuota().status()
+    info["webhookPath"] = "/webhook/line"
+    return JSONResponse(info)
+
+
+async def _api_user_line_save(request: Request):
+    """Save or clear LINE Messaging API settings and hot-start/stop LineBot."""
+    from ..channels.line_bot import LinePushQuota
+    from ..core import local_settings
+
+    body = await request.json() if await request.body() else {}
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+    clear_flag = bool(body.get("clear"))
+    kwargs: dict[str, Any] = {}
+
+    if clear_flag:
+        kwargs["channel_secret"] = ""
+        kwargs["channel_access_token"] = ""
+    else:
+        raw_secret = body.get("channelSecret")
+        raw_token = body.get("channelAccessToken")
+        explicit_both_empty = (
+            "channelSecret" in body
+            and "channelAccessToken" in body
+            and not str(raw_secret or "").strip()
+            and not str(raw_token or "").strip()
+        )
+        if explicit_both_empty:
+            kwargs["channel_secret"] = ""
+            kwargs["channel_access_token"] = ""
+        else:
+            if isinstance(raw_secret, str) and raw_secret.strip():
+                kwargs["channel_secret"] = raw_secret.strip()
+            if isinstance(raw_token, str) and raw_token.strip():
+                kwargs["channel_access_token"] = raw_token.strip()
+
+    if "allowedUsers" in body:
+        raw_allowed = body.get("allowedUsers")
+        if isinstance(raw_allowed, str):
+            kwargs["allowed_users"] = [u.strip() for u in raw_allowed.split(",") if u.strip()]
+        elif isinstance(raw_allowed, list):
+            kwargs["allowed_users"] = [str(u).strip() for u in raw_allowed if str(u).strip()]
+        elif raw_allowed is None:
+            kwargs["allowed_users"] = []
+        else:
+            return JSONResponse({"error": "allowedUsers must be a list or comma-separated string"}, status_code=400)
+
+    if "publicBaseUrl" in body:
+        pub = str(body.get("publicBaseUrl") or "").strip().rstrip("/")
+        if pub and not pub.startswith("https://"):
+            return JSONResponse(
+                {"error": "publicBaseUrl must start with https:// (required by LINE for images/audio)"},
+                status_code=400,
+            )
+        kwargs["public_base_url"] = pub
+
+    if "monthlyPushCap" in body and body.get("monthlyPushCap") not in (None, ""):
+        try:
+            cap = int(body["monthlyPushCap"])
+        except (TypeError, ValueError):
+            return JSONResponse({"error": "monthlyPushCap must be an integer"}, status_code=400)
+        if cap < 0:
+            return JSONResponse({"error": "monthlyPushCap must be >= 0"}, status_code=400)
+        kwargs["monthly_push_cap"] = cap
+
+    if kwargs:
+        local_settings.set_line(**kwargs)
+
+    info = local_settings.get_line()
+    hot_status = "no_change"
+    note = "LINE settings saved."
+    try:
+        stopped = await _stop_channel("line")
+        if not info["configured"]:
+            hot_status = "stopped" if stopped else "no_change"
+            if clear_flag or stopped:
+                note = "LINE credentials cleared."
+        elif _provider is None:
+            hot_status = "deferred_no_provider"
+            note = "LINE settings saved. Add your LLM key, then the channel activates."
+        else:
+            started = await _maybe_start_channels()
+            if "line" in started:
+                hot_status = "started"
+                note = "LINE channel active — point your Webhook URL to /webhook/line."
+            else:
+                hot_status = "no_change"
+    except Exception as exc:
+        logger.exception("[line] post-save flow failed: %s", exc)
+        hot_status = "exception"
+
+    info["pushQuota"] = LinePushQuota().status()
+    info["webhookPath"] = "/webhook/line"
+    return JSONResponse({"ok": True, **info, "hotStatus": hot_status, "note": note})
 
 
 # ── LINE webhook & media serving ──────────────────────────────────────────────
@@ -939,6 +1045,8 @@ async def _maybe_start_channels() -> list[str]:
     tg_token = config.get_str("channels", "telegram", "token", default="")
     if tg_token:
         wanted.append("telegram")
+    if config.line_channel_secret() and config.line_channel_access_token():
+        wanted.append("line")
     dc_token = config.get_str("channels", "discord", "token", default="")
     if dc_token:
         wanted.append("discord")
@@ -955,6 +1063,8 @@ async def _maybe_start_channels() -> list[str]:
         cls_name = type(bot).__name__.lower()
         if "telegram" in cls_name:
             running_types.add("telegram")
+        elif "line" in cls_name:
+            running_types.add("line")
         elif "discord" in cls_name:
             running_types.add("discord")
         elif "whatsapp" in cls_name:
@@ -974,6 +1084,28 @@ async def _maybe_start_channels() -> list[str]:
         return list(running_types)
 
 
+async def _stop_channel(channel_name: str) -> bool:
+    """Stop all active bot instances matching *channel_name* without touching others."""
+    global _active_bots
+    target = channel_name.lower()
+    remaining: list = []
+    stopped = False
+    for bot in _active_bots:
+        if target in type(bot).__name__.lower():
+            if hasattr(bot, "stop_async"):
+                try:
+                    await bot.stop_async()
+                except Exception:
+                    pass
+            stopped = True
+        else:
+            remaining.append(bot)
+    _active_bots = remaining
+    if target == "line" and _fastapi_app is not None:
+        _fastapi_app.state.line_bot = None
+    return stopped
+
+
 async def _stop_channels() -> bool:
     """Stop all running channel bots in-process. Returns True if any stopped."""
     global _active_bots
@@ -986,6 +1118,8 @@ async def _stop_channels() -> bool:
             except Exception:
                 pass
     _active_bots = []
+    if _fastapi_app is not None:
+        _fastapi_app.state.line_bot = None
     return stopped
 
 
@@ -996,6 +1130,8 @@ async def _api_channels_status():
         cls_name = type(bot).__name__
         if "Telegram" in cls_name:
             ch_type = "telegram"
+        elif "Line" in cls_name:
+            ch_type = "line"
         elif "Discord" in cls_name:
             ch_type = "discord"
         elif "WhatsApp" in cls_name:
@@ -1007,12 +1143,15 @@ async def _api_channels_status():
     running_types = {c["type"] for c in channels}
 
     tg_token = config.get_str("channels", "telegram", "token", default="")
+    line_ready = bool(config.line_channel_secret() and config.line_channel_access_token())
     dc_token = config.get_str("channels", "discord", "token", default="")
     wa_phone = config.get_str("channels", "whatsapp", "phoneNumberId", default="")
     wa_token = config.get_str("channels", "whatsapp", "token", default="")
 
     if tg_token and "telegram" not in running_types:
         channels.append({"type": "telegram", "running": False, "tokenSet": True})
+    if line_ready and "line" not in running_types:
+        channels.append({"type": "line", "running": False, "tokenSet": True})
     if dc_token and "discord" not in running_types:
         channels.append({"type": "discord", "running": False, "tokenSet": True})
     if wa_phone and wa_token and "whatsapp" not in running_types:
@@ -1023,15 +1162,7 @@ async def _api_channels_status():
 
 async def _api_channels_restart(request: Request):
     """Stop and restart all configured channels."""
-    global _active_bots
-
-    for bot in _active_bots:
-        if hasattr(bot, "stop_async"):
-            try:
-                await bot.stop_async()
-            except Exception:
-                pass
-    _active_bots = []
+    await _stop_channels()
 
     started = await _maybe_start_channels()
     return {"ok": True, "channels": started}

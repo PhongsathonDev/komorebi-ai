@@ -509,6 +509,85 @@
               </div>
             </div>
           </div>
+
+          <!-- ── LINE Messaging API card ── -->
+          <div class="rounded-xl border border-surface-700/50 bg-surface-900/40 p-6 mt-6">
+            <div class="flex items-start gap-4">
+              <div class="w-10 h-10 rounded-lg bg-[#06C755]/15 flex items-center justify-center shrink-0">
+                <svg class="w-5 h-5 text-[#06C755]" viewBox="0 0 24 24" fill="currentColor"><path d="M19.365 9.863c.349 0 .63.285.63.631 0 .345-.281.63-.63.63H17.61v1.125h1.755c.349 0 .63.283.63.63 0 .344-.281.629-.63.629h-2.386c-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.63-.63h2.386c.349 0 .63.285.63.63 0 .349-.281.63-.63.63H17.61v1.125h1.755zm-3.855 3.016c0 .27-.174.51-.432.596-.064.021-.133.031-.199.031-.211 0-.391-.09-.51-.25l-2.443-3.317v2.94c0 .344-.279.629-.631.629-.346 0-.626-.285-.626-.629V8.108c0-.27.173-.51.43-.595.06-.023.136-.033.194-.033.195 0 .375.104.495.254l2.462 3.33V8.108c0-.345.282-.63.63-.63.345 0 .63.285.63.63v4.771zm-5.741 0c0 .344-.282.629-.631.629-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.63-.63.346 0 .628.285.628.63v4.771zm-2.466.629H4.917c-.345 0-.63-.285-.63-.629V8.108c0-.345.285-.63.63-.63.348 0 .63.285.63.63v4.141h1.756c.348 0 .629.283.629.63 0 .344-.282.629-.629.629M24 10.314C24 4.943 18.615.572 12 .572S0 4.943 0 10.314c0 4.811 4.27 8.842 10.035 9.608.391.082.923.258 1.058.59.12.301.079.766.038 1.08l-.164 1.02c-.045.301-.24 1.186 1.049.645 1.291-.539 6.916-4.078 9.436-6.975C23.176 14.393 24 12.458 24 10.314"/></svg>
+              </div>
+              <div class="flex-1 min-w-0">
+                <div class="flex flex-wrap items-center gap-2 mb-1">
+                  <h3 class="text-white font-semibold">LINE Messaging API</h3>
+                  <span id="line-status-badge" class="text-[.6875rem] px-2 py-0.5 rounded-full bg-gray-700/40 text-gray-400">checking…</span>
+                  <span id="line-quota-badge" class="text-[.6875rem] px-2 py-0.5 rounded-full bg-surface-800 text-gray-400 hidden"></span>
+                </div>
+                <p class="text-sm text-gray-400 leading-relaxed mb-4">
+                  Chat through your own LINE Official Account via webhook. Replies use the free Reply API first;
+                  proactive check-ins and daily selfies guard against monthly Push API limits.
+                </p>
+
+                <div class="space-y-3">
+                  <div>
+                    <label class="text-[.6875rem] text-gray-500 uppercase tracking-wide">Channel Secret</label>
+                    <input id="line-secret" type="password" autocomplete="off" spellcheck="false"
+                      placeholder="32-char hex channel secret…"
+                      class="w-full mt-1 px-3.5 py-2 bg-surface-950 border border-surface-700/50 rounded-lg text-sm text-white placeholder:text-gray-600 focus:outline-none focus:border-brand-500/60 transition">
+                  </div>
+                  <div>
+                    <label class="text-[.6875rem] text-gray-500 uppercase tracking-wide">Channel Access Token (long-lived)</label>
+                    <input id="line-token" type="password" autocomplete="off" spellcheck="false"
+                      placeholder="Long-lived Messaging API channel access token…"
+                      class="w-full mt-1 px-3.5 py-2 bg-surface-950 border border-surface-700/50 rounded-lg text-sm text-white placeholder:text-gray-600 focus:outline-none focus:border-brand-500/60 transition">
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label class="text-[.6875rem] text-gray-500 uppercase tracking-wide">Allowed User IDs (comma-separated)</label>
+                      <input id="line-allowed-users" type="text" autocomplete="off" spellcheck="false"
+                        placeholder="U1234abcd… (empty = allow all)"
+                        class="w-full mt-1 px-3.5 py-2 bg-surface-950 border border-surface-700/50 rounded-lg text-sm text-white placeholder:text-gray-600 focus:outline-none focus:border-brand-500/60 transition">
+                    </div>
+                    <div>
+                      <label class="text-[.6875rem] text-gray-500 uppercase tracking-wide">Monthly Push Cap (default 180)</label>
+                      <input id="line-push-cap" type="number" min="0" step="1" value="180"
+                        class="w-full mt-1 px-3.5 py-2 bg-surface-950 border border-surface-700/50 rounded-lg text-sm text-white placeholder:text-gray-600 focus:outline-none focus:border-brand-500/60 transition">
+                    </div>
+                  </div>
+                  <div>
+                    <label class="text-[.6875rem] text-gray-500 uppercase tracking-wide">Public HTTPS Base URL (optional, for selfies &amp; voice)</label>
+                    <input id="line-public-url" type="url" autocomplete="off" spellcheck="false"
+                      placeholder="https://xxxx.trycloudflare.com"
+                      class="w-full mt-1 px-3.5 py-2 bg-surface-950 border border-surface-700/50 rounded-lg text-sm text-white placeholder:text-gray-600 focus:outline-none focus:border-brand-500/60 transition">
+                  </div>
+                </div>
+
+                <p id="line-learned-uid" class="text-xs text-emerald-400/90 mt-2 hidden"></p>
+
+                <div class="mt-4 flex items-center gap-3">
+                  <button onclick="saveLineConfig()" id="line-save-btn" class="btn-primary !py-2 !px-5 text-sm">Save</button>
+                  <button onclick="clearLineConfig()" id="line-clear-btn" class="btn-ghost !py-2 !px-4 text-sm hidden">Remove</button>
+                  <span id="line-status-msg" class="text-sm text-gray-500"></span>
+                </div>
+
+                <!-- ── HTTPS Webhook Tunnel Guide ── -->
+                <div class="mt-5 rounded-lg border border-surface-700/40 bg-surface-950/60 p-4 text-xs text-gray-400 space-y-2">
+                  <div class="font-semibold text-gray-200">HTTPS Webhook Setup Guide (Self-Hosted)</div>
+                  <p>1. Expose local dashboard port over HTTPS using <strong>Cloudflare Tunnel</strong> or <strong>ngrok</strong>:</p>
+                  <div class="font-mono text-[.72rem] bg-surface-900/90 border border-surface-800 rounded px-3 py-2 text-gray-300 space-y-1">
+                    <div># Cloudflare Tunnel (free, no account needed for quick tunnel)</div>
+                    <div>cloudflared tunnel --url http://localhost:7788</div>
+                    <div class="pt-1"># or ngrok</div>
+                    <div>ngrok http 7788</div>
+                  </div>
+                  <p>
+                    2. Set Webhook URL in LINE Developers Console to:
+                    <code id="line-webhook-preview" class="px-1.5 py-0.5 rounded bg-surface-800 text-emerald-300">https://&lt;your-tunnel-domain&gt;/webhook/line</code>
+                  </p>
+                  <p>3. Turn <strong>ON</strong> <em>Use webhook</em> and turn <strong>OFF</strong> <em>Auto-reply messages</em> in LINE Official Account Manager.</p>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
 
       </div>
@@ -617,26 +696,166 @@ async function loadIntegrations() {
   badge.textContent = 'checking…';
   document.getElementById('tg-status-msg').textContent = '';
 
+  const tgPromise = (async () => {
+    try {
+      const r = await fetch('/api/user/telegram', { credentials: 'include' });
+      if (!r.ok) throw new Error('failed to load');
+      const { hasToken } = await r.json();
+      if (hasToken) {
+        badge.className = 'text-[.6875rem] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300';
+        badge.textContent = 'Connected';
+        clearBtn.classList.remove('hidden');
+        tokenInput.placeholder = '(saved — paste a new token to replace)';
+        restartHint.classList.remove('hidden');
+      } else {
+        badge.className = 'text-[.6875rem] px-2 py-0.5 rounded-full bg-gray-700/40 text-gray-400';
+        badge.textContent = 'Not connected';
+        clearBtn.classList.add('hidden');
+        tokenInput.placeholder = '123456789:AA…';
+        restartHint.classList.add('hidden');
+      }
+    } catch (e) {
+      badge.className = 'text-[.6875rem] px-2 py-0.5 rounded-full bg-red-500/15 text-red-300';
+      badge.textContent = 'Error';
+    }
+  })();
+
+  await Promise.all([tgPromise, loadLineIntegration()]);
+}
+
+async function loadLineIntegration() {
+  const badge = document.getElementById('line-status-badge');
+  const quotaBadge = document.getElementById('line-quota-badge');
+  const clearBtn = document.getElementById('line-clear-btn');
+  const secretInput = document.getElementById('line-secret');
+  const tokenInput = document.getElementById('line-token');
+  const allowedInput = document.getElementById('line-allowed-users');
+  const capInput = document.getElementById('line-push-cap');
+  const pubInput = document.getElementById('line-public-url');
+  const learnedEl = document.getElementById('line-learned-uid');
+  const webhookPreview = document.getElementById('line-webhook-preview');
+
+  badge.className = 'text-[.6875rem] px-2 py-0.5 rounded-full bg-gray-700/40 text-gray-400';
+  badge.textContent = 'checking…';
+  document.getElementById('line-status-msg').textContent = '';
+
   try {
-    const r = await fetch('/api/user/telegram', { credentials: 'include' });
+    const r = await fetch('/api/user/line', { credentials: 'include' });
     if (!r.ok) throw new Error('failed to load');
-    const { hasToken } = await r.json();
-    if (hasToken) {
+    const data = await r.json();
+
+    if (data.configured) {
       badge.className = 'text-[.6875rem] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300';
       badge.textContent = 'Connected';
       clearBtn.classList.remove('hidden');
-      tokenInput.placeholder = '(saved — paste a new token to replace)';
-      restartHint.classList.remove('hidden');
     } else {
       badge.className = 'text-[.6875rem] px-2 py-0.5 rounded-full bg-gray-700/40 text-gray-400';
       badge.textContent = 'Not connected';
       clearBtn.classList.add('hidden');
-      tokenInput.placeholder = '123456789:AA…';
-      restartHint.classList.add('hidden');
+    }
+
+    secretInput.placeholder = data.hasSecret ? '(saved — paste to replace)' : '32-char hex channel secret…';
+    tokenInput.placeholder = data.hasAccessToken ? '(saved — paste to replace)' : 'Long-lived Messaging API channel access token…';
+    allowedInput.value = (data.allowedUsers || []).join(', ');
+    capInput.value = data.monthlyPushCap ?? 180;
+    pubInput.value = data.publicBaseUrl || '';
+
+    const base = (data.publicBaseUrl || '').replace(/\/+$/, '');
+    webhookPreview.textContent = (base || 'https://<your-tunnel-domain>') + (data.webhookPath || '/webhook/line');
+
+    if (data.userId) {
+      learnedEl.textContent = 'Captured LINE User ID (for proactive messages): ' + data.userId;
+      learnedEl.classList.remove('hidden');
+    } else {
+      learnedEl.classList.add('hidden');
+    }
+
+    if (data.pushQuota) {
+      const q = data.pushQuota;
+      quotaBadge.textContent = q.cap > 0
+        ? `Push ${q.used}/${q.cap} (${q.month})`
+        : `Push ${q.used} (${q.month}, unlimited)`;
+      quotaBadge.classList.remove('hidden');
     }
   } catch (e) {
     badge.className = 'text-[.6875rem] px-2 py-0.5 rounded-full bg-red-500/15 text-red-300';
     badge.textContent = 'Error';
+  }
+}
+
+async function saveLineConfig() {
+  const btn = document.getElementById('line-save-btn');
+  const status = document.getElementById('line-status-msg');
+  const secret = document.getElementById('line-secret').value.trim();
+  const token = document.getElementById('line-token').value.trim();
+  const allowedUsers = document.getElementById('line-allowed-users').value.trim();
+  const publicBaseUrl = document.getElementById('line-public-url').value.trim();
+  const capVal = document.getElementById('line-push-cap').value.trim();
+
+  const payload = {
+    allowedUsers,
+    publicBaseUrl,
+    monthlyPushCap: capVal === '' ? 180 : parseInt(capVal, 10),
+  };
+  if (secret) payload.channelSecret = secret;
+  if (token) payload.channelAccessToken = token;
+
+  btn.disabled = true;
+  status.textContent = 'Saving…';
+  status.className = 'text-sm text-gray-500';
+
+  try {
+    const r = await fetch('/api/user/line', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const body = await r.json();
+    if (!r.ok) {
+      status.textContent = body.error || ('save failed (HTTP ' + r.status + ')');
+      status.className = 'text-sm text-red-400';
+    } else {
+      status.textContent = body.note || 'Saved.';
+      status.className = 'text-sm text-emerald-400';
+      document.getElementById('line-secret').value = '';
+      document.getElementById('line-token').value = '';
+      await loadLineIntegration();
+    }
+  } catch (e) {
+    status.textContent = 'Network error';
+    status.className = 'text-sm text-red-400';
+  }
+  btn.disabled = false;
+}
+
+async function clearLineConfig() {
+  if (!confirm('Remove your LINE Messaging API credentials? You can add them back any time.')) return;
+  const status = document.getElementById('line-status-msg');
+  status.textContent = 'Removing…';
+  status.className = 'text-sm text-gray-500';
+
+  try {
+    const r = await fetch('/api/user/line', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clear: true }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      status.textContent = body.error || 'remove failed';
+      status.className = 'text-sm text-red-400';
+      return;
+    }
+    status.textContent = 'Removed.';
+    status.className = 'text-sm text-emerald-400';
+    document.getElementById('line-secret').value = '';
+    document.getElementById('line-token').value = '';
+    await loadLineIntegration();
+  } catch (e) {
+    status.textContent = 'Network error';
+    status.className = 'text-sm text-red-400';
   }
 }
 

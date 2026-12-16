@@ -3166,6 +3166,49 @@ def _channel_keys(cfg: dict) -> None:
 
     print()
 
+    # LINE Messaging API
+    line = channels.setdefault("line", {
+        "channelSecret": "",
+        "channelAccessToken": "",
+        "allowedUsers": [],
+        "userId": "",
+        "publicBaseUrl": "",
+        "monthlyPushCap": 180,
+    })
+    line_existing_secret = line.get("channelSecret", "")
+    if line_existing_secret:
+        masked = line_existing_secret[:4] + "****" + line_existing_secret[-4:] if len(line_existing_secret) > 8 else "****"
+        print(f"  LINE Channel Secret (current: {masked}, press Enter to keep)")
+    line_secret = input("  LINE Channel Secret: ").strip()
+    if line_secret:
+        line["channelSecret"] = line_secret
+        print("  → LINE channel secret set")
+    elif line_existing_secret:
+        print("  → Keeping existing LINE channel secret")
+
+    line_existing_token = line.get("channelAccessToken", "")
+    if line_existing_token:
+        masked = line_existing_token[:6] + "****" + line_existing_token[-4:] if len(line_existing_token) > 10 else "****"
+        print(f"  LINE Channel Access Token (current: {masked}, press Enter to keep)")
+    line_token = input("  LINE Channel Access Token: ").strip()
+    if line_token:
+        line["channelAccessToken"] = line_token
+        print("  → LINE access token set")
+    elif line_existing_token:
+        print("  → Keeping existing LINE access token")
+
+    line_allowed = input("  LINE Allowed User IDs (comma-separated, or Enter to allow all): ").strip()
+    if line_allowed:
+        line["allowedUsers"] = [uid.strip() for uid in line_allowed.split(",") if uid.strip()]
+        print(f"  → {len(line['allowedUsers'])} LINE user(s) whitelisted")
+
+    line_pub = input("  LINE Public HTTPS Base URL for photos/voice (e.g. https://xxx.trycloudflare.com, Enter to skip): ").strip().rstrip("/")
+    if line_pub:
+        line["publicBaseUrl"] = line_pub
+        print("  → LINE public base URL set")
+
+    print()
+
     # Discord
     dc = channels.setdefault("discord", {"token": "", "allowedUsers": [], "allowedChannels": []})
     dc_existing = dc.get("token", "")
@@ -3278,6 +3321,14 @@ def _save_config(cfg: dict, config_path: str | None) -> Path:
 
     cfg.setdefault("channels", {
         "telegram": {"token": "", "allowedUsers": []},
+        "line": {
+            "channelSecret": "",
+            "channelAccessToken": "",
+            "allowedUsers": [],
+            "userId": "",
+            "publicBaseUrl": "",
+            "monthlyPushCap": 180,
+        },
         "discord": {"token": "", "allowedUsers": [], "allowedChannels": []},
         "whatsapp": {"phoneNumberId": "", "token": "", "verifyToken": "herandhim_verify", "callbackUrl": "", "allowedNumbers": []},
     })

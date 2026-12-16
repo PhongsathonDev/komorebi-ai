@@ -61,6 +61,65 @@ def set_telegram(token=_UNSET, chat_id=_UNSET) -> None:
     _write(_mut)
 
 
+# ── LINE Messaging API ────────────────────────────────────────────────────
+
+
+def get_line() -> dict:
+    """Return LINE configuration status without echoing secret or access token."""
+    has_secret = bool(config.line_channel_secret())
+    has_token = bool(config.line_channel_access_token())
+    return {
+        "hasSecret": has_secret,
+        "hasAccessToken": has_token,
+        "configured": has_secret and has_token,
+        "allowedUsers": config.line_allowed_users(),
+        "userId": config.get_str("channels", "line", "userId", default="").strip(),
+        "publicBaseUrl": config.line_public_base_url(),
+        "monthlyPushCap": config.line_monthly_push_cap(),
+    }
+
+
+def set_line(
+    channel_secret=_UNSET,
+    channel_access_token=_UNSET,
+    allowed_users=_UNSET,
+    user_id=_UNSET,
+    public_base_url=_UNSET,
+    monthly_push_cap=_UNSET,
+) -> None:
+    """Update LINE settings in local config; omitted fields remain unchanged."""
+
+    def _mut(d: dict) -> None:
+        line = d.setdefault("channels", {}).setdefault("line", {})
+        if channel_secret is not _UNSET:
+            if channel_secret:
+                line["channelSecret"] = channel_secret
+            else:
+                line.pop("channelSecret", None)
+        if channel_access_token is not _UNSET:
+            if channel_access_token:
+                line["channelAccessToken"] = channel_access_token
+            else:
+                line.pop("channelAccessToken", None)
+        if allowed_users is not _UNSET:
+            line["allowedUsers"] = [str(u).strip() for u in (allowed_users or []) if str(u).strip()]
+        if user_id is not _UNSET:
+            if user_id:
+                line["userId"] = str(user_id).strip()
+            else:
+                line.pop("userId", None)
+        if public_base_url is not _UNSET:
+            cleaned_url = str(public_base_url or "").strip().rstrip("/")
+            if cleaned_url:
+                line["publicBaseUrl"] = cleaned_url
+            else:
+                line.pop("publicBaseUrl", None)
+        if monthly_push_cap is not _UNSET and monthly_push_cap is not None:
+            line["monthlyPushCap"] = int(monthly_push_cap)
+
+    _write(_mut)
+
+
 # ── Integrations (Arsenal API-key tools) ────────────────────────────────────
 
 def get_integrations() -> dict:

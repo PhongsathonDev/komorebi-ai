@@ -79,6 +79,15 @@
       "allowedUsers": [],
       "replyInKindVoice": "auto",
       "voiceReplyMaxChars": 350
+    },
+    "line": {
+      "channelSecret": "",
+      "channelAccessToken": "",
+      "allowedUsers": [],
+      "userId": "",
+      "publicBaseUrl": "",
+      "monthlyPushCap": 180,
+      "replyInKindVoice": "auto"
     }
   },
   "isolation": {
