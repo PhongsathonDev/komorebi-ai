@@ -326,6 +326,7 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
             session_manager=self.sm,
             channel_secret="sec",
             channel_access_token="tok",
+            image_debounce_sec=0.0,
             http_client=client,
         )
         with patch("herandhim.channels.line_bot.reply_delay", return_value=0.0):
@@ -344,6 +345,104 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
         expected_b64 = base64.b64encode(b"FAKEJPEG").decode("ascii")
         self.assertEqual(sent_input[1]["image_url"]["url"], f"data:image/jpeg;base64,{expected_b64}")
         self.assertTrue(len(replies) >= 1)
+        await client.aclose()
+
+    async def test_image_debounce_combines_with_followup_text(self) -> None:
+        replies: list[dict] = []
+
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "/message/img_cap/content" in url:
+                return httpx.Response(200, content=b"FOODPIC", headers={"content-type": "image/jpeg"})
+            replies.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+        bot = LineBot(
+            session_manager=self.sm,
+            channel_secret="sec",
+            channel_access_token="tok",
+            image_debounce_sec=0.15,
+            http_client=client,
+        )
+        with patch("herandhim.channels.line_bot.reply_delay", return_value=0.0):
+            await bot.handle_webhook_payload({
+                "events": [{
+                    "type": "message",
+                    "replyToken": "rt-img-old",
+                    "source": {"type": "user", "userId": "Udeb"},
+                    "message": {"id": "img_cap", "type": "image"},
+                }]
+            })
+            # Caption arrives shortly after -> cancels debounce timer & combines into 1 turn
+            await bot.handle_webhook_payload({
+                "events": [{
+                    "type": "message",
+                    "replyToken": "rt-text-new",
+                    "source": {"type": "user", "userId": "Udeb"},
+                    "message": {"id": "txt_cap", "type": "text", "text": "กินข้าวร้านนี้อร่อยมาก"},
+                }]
+            })
+            await asyncio.sleep(0.2)
+
+        inputs = self.agents["line:Udeb"].received_inputs
+        self.assertEqual(len(inputs), 1)
+        self.assertEqual(inputs[0][0], {"type": "text", "text": "กินข้าวร้านนี้อร่อยมาก"})
+        self.assertEqual(inputs[0][1]["type"], "image_url")
+        reply_calls = [r for r in replies if r.get("replyToken")]
+        self.assertEqual(len(reply_calls), 1)
+        self.assertEqual(reply_calls[0]["replyToken"], "rt-text-new")
+        await bot.stop_async()
+        await client.aclose()
+
+    async def test_image_debounce_coalesces_multiple_images_and_flushes(self) -> None:
+        replies: list[dict] = []
+
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "/message/imgA/content" in url:
+                return httpx.Response(200, content=b"PIC_A", headers={"content-type": "image/jpeg"})
+            if "/message/imgB/content" in url:
+                return httpx.Response(200, content=b"PIC_B", headers={"content-type": "image/png"})
+            replies.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+        bot = LineBot(
+            session_manager=self.sm,
+            channel_secret="sec",
+            channel_access_token="tok",
+            image_debounce_sec=0.05,
+            http_client=client,
+        )
+        with patch("herandhim.channels.line_bot.reply_delay", return_value=0.0):
+            await bot.handle_webhook_payload({
+                "events": [
+                    {
+                        "type": "message",
+                        "replyToken": "rt-a",
+                        "source": {"type": "user", "userId": "Uburst"},
+                        "message": {"id": "imgA", "type": "image"},
+                    },
+                    {
+                        "type": "message",
+                        "replyToken": "rt-b",
+                        "source": {"type": "user", "userId": "Uburst"},
+                        "message": {"id": "imgB", "type": "image"},
+                    },
+                ]
+            })
+            await asyncio.sleep(0.15)
+
+        inputs = self.agents["line:Uburst"].received_inputs
+        self.assertEqual(len(inputs), 1)
+        self.assertEqual(len(inputs[0]), 3)  # text placeholder + 2 images
+        self.assertEqual(inputs[0][1]["type"], "image_url")
+        self.assertEqual(inputs[0][2]["type"], "image_url")
+        reply_calls = [r for r in replies if r.get("replyToken")]
+        self.assertEqual(len(reply_calls), 1)
+        self.assertEqual(reply_calls[0]["replyToken"], "rt-b")
+        await bot.stop_async()
         await client.aclose()
 
     async def test_voice_event_stt_and_reply_in_kind(self) -> None:

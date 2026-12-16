@@ -43,6 +43,7 @@ LINE_API_BASE = "https://api.line.me/v2/bot"
 LINE_DATA_API_BASE = "https://api-data.line.me/v2/bot"
 LINE_MAX_TEXT_LEN = 5000
 LINE_MAX_MESSAGES_PER_CALL = 5
+DEFAULT_IMAGE_DEBOUNCE_SEC = 2.5
 
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _LEAKED_TOOL_RE = re.compile(
@@ -333,6 +334,7 @@ class LineBot:
         allowed_users: list[str] | None = None,
         public_base_url: str = "",
         monthly_push_cap: int | None = None,
+        image_debounce_sec: float | None = None,
         http_client: httpx.AsyncClient | None = None,
         quota: LinePushQuota | None = None,
         media_store: LineMediaStore | None = None,
@@ -344,6 +346,11 @@ class LineBot:
             str(u).strip() for u in (allowed_users or []) if str(u).strip()
         }
         self._public_base_url = (public_base_url or "").strip().rstrip("/")
+        if image_debounce_sec is None:
+            raw_debounce = config.get("channels", "line", "imageDebounceSec", default=DEFAULT_IMAGE_DEBOUNCE_SEC)
+            image_debounce_sec = DEFAULT_IMAGE_DEBOUNCE_SEC if raw_debounce is None else float(raw_debounce)
+        self._image_debounce_sec = max(0.0, float(image_debounce_sec))
+        self._pending_images: dict[str, dict[str, Any]] = {}
         self._http_client = http_client
         self._owns_client = http_client is None
         self.quota = quota or LinePushQuota(monthly_cap=monthly_push_cap)
@@ -891,9 +898,40 @@ class LineBot:
 
         return transcript
 
+    def _pop_pending_images(self, target_id: str) -> tuple[list[dict[str, Any]], str | None]:
+        """Pop any debounced inbound images for *target_id* and cancel their timer."""
+        buf = self._pending_images.pop(target_id, None)
+        if not buf:
+            return [], None
+        task = buf.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+        return list(buf.get("images") or []), buf.get("reply_token")
+
+    async def _delayed_image_flush(self, target_id: str) -> None:
+        """Flush buffered images after the debounce window if no caption arrived."""
+        try:
+            await asyncio.sleep(self._image_debounce_sec)
+        except asyncio.CancelledError:
+            return
+
+        buf = self._pending_images.pop(target_id, None)
+        if not buf:
+            return
+        await self._process_turn(
+            target_id=target_id,
+            user_id=buf.get("user_id", ""),
+            source_type=buf.get("source_type", "user"),
+            reply_token=buf.get("reply_token"),
+            user_text="",
+            image_parts=list(buf.get("images") or []),
+            has_voice=False,
+        )
+
     async def _handle_message_event(self, event: dict[str, Any]) -> None:
         target_id, user_id = self._extract_source_ids(event)
         reply_token = event.get("replyToken")
+        source_type = str((event.get("source") or {}).get("type", "user"))
         if not target_id:
             return
 
@@ -933,10 +971,26 @@ class LineBot:
             if not mime.startswith("image/"):
                 mime = "image/jpeg"
             b64 = base64.b64encode(img_bytes).decode("ascii")
-            image_parts.append({
+            image_part = {
                 "type": "image_url",
                 "image_url": {"url": f"data:{mime};base64,{b64}"},
-            })
+            }
+            if self._image_debounce_sec > 0:
+                buf = self._pending_images.get(target_id)
+                if buf is None:
+                    buf = {"images": [], "reply_token": reply_token, "user_id": user_id,
+                           "source_type": source_type, "task": None}
+                    self._pending_images[target_id] = buf
+                prev_task = buf.get("task")
+                if prev_task is not None and not prev_task.done():
+                    prev_task.cancel()
+                buf["images"].append(image_part)
+                buf["reply_token"] = reply_token or buf.get("reply_token")
+                buf["user_id"] = user_id or buf.get("user_id", "")
+                buf["source_type"] = source_type
+                buf["task"] = asyncio.create_task(self._delayed_image_flush(target_id))
+                return
+            image_parts.append(image_part)
         elif msg_type == "audio":
             if not message_id:
                 return
@@ -951,11 +1005,37 @@ class LineBot:
             return
 
         sid = self._session_id(target_id)
-        if msg_type == "text" and user_text.startswith("/") and await self._handle_command(
-            user_text, sid, target_id, reply_token
-        ):
-            return
+        if msg_type == "text" and user_text.startswith("/"):
+            self._pop_pending_images(target_id)
+            if await self._handle_command(user_text, sid, target_id, reply_token):
+                return
 
+        buffered_imgs, buffered_rt = self._pop_pending_images(target_id)
+        combined_images = buffered_imgs + image_parts
+        effective_reply_token = reply_token or buffered_rt
+
+        await self._process_turn(
+            target_id=target_id,
+            user_id=user_id,
+            source_type=source_type,
+            reply_token=effective_reply_token,
+            user_text=user_text,
+            image_parts=combined_images,
+            has_voice=has_voice,
+        )
+
+    async def _process_turn(
+        self,
+        *,
+        target_id: str,
+        user_id: str,
+        source_type: str,
+        reply_token: str | None,
+        user_text: str,
+        image_parts: list[dict[str, Any]],
+        has_voice: bool,
+    ) -> None:
+        sid = self._session_id(target_id)
         agent = self._sm.get_or_create(sid)
         is_companion = bool(
             getattr(agent, "soul_instruction", "") or getattr(agent, "persona_instruction", "")
@@ -976,10 +1056,11 @@ class LineBot:
             _pstate.clear(sid)
 
         if is_companion and image_parts:
-            asyncio.create_task(self._remember_their_photo(agent, image_parts[0]))
+            for img_part in image_parts:
+                asyncio.create_task(self._remember_their_photo(agent, img_part))
 
         queued = agent.consume_attachments() if hasattr(agent, "consume_attachments") else []
-        all_attachments = list(queued) + image_parts
+        all_attachments = list(queued) + list(image_parts)
 
         if all_attachments:
             if is_companion:
@@ -999,7 +1080,7 @@ class LineBot:
 
         reply_in_kind = has_voice and self._line_reply_in_kind_mode() != "false"
 
-        if (event.get("source") or {}).get("type", "user") == "user" and user_id:
+        if source_type == "user" and user_id:
             asyncio.create_task(self.show_loading_animation(user_id))
 
         try:
@@ -1049,6 +1130,11 @@ class LineBot:
 
     async def stop_async(self) -> None:
         self._running = False
+        for buf in self._pending_images.values():
+            task = buf.get("task")
+            if task is not None and not task.done():
+                task.cancel()
+        self._pending_images.clear()
         if self._owns_client and self._http_client is not None:
             try:
                 await self._http_client.aclose()

@@ -87,6 +87,7 @@
       "userId": "",
       "publicBaseUrl": "",
       "monthlyPushCap": 180,
+      "imageDebounceSec": 2.5,
       "replyInKindVoice": "auto"
     }
   },
