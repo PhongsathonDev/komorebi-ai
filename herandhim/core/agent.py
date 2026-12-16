@@ -420,6 +420,7 @@ class Agent:
         # Feeds the "Language lock" rule further down in the system prompt.
         _chat_lang = config.get_str("agent", "language", default="en") or "en"
         _lang_label = {
+            "th": "Thai (ภาษาไทย)",
             "en": "English", "zh-CN": "Simplified Chinese (简体中文)",
             "zh-TW": "Traditional Chinese (繁體中文)", "ja": "Japanese (日本語)",
             "ko": "Korean (한국어)", "es": "Spanish (Español)",
@@ -1337,7 +1338,7 @@ Don't repeat this if `bot_name` already exists in memory.
             )
 
         _ll = config.get_str("agent", "language", default="en") or "en"
-        _lln = {"en": "English", "zh-CN": "简体中文", "zh-TW": "繁體中文",
+        _lln = {"th": "ภาษาไทย", "en": "English", "zh-CN": "简体中文", "zh-TW": "繁體中文",
                 "ja": "日本語", "ko": "한국어", "es": "Español",
                 "fr": "Français", "de": "Deutsch"}.get(_ll, _ll)
         parts: list[str] = [
@@ -1683,6 +1684,7 @@ Don't repeat this if `bot_name` already exists in memory.
         # different language and was quietly dragging the reply off-language.
         _vlang = config.get_str("agent", "language", default="en") or "en"
         _vlabel = {
+            "th": "Thai (ภาษาไทย)",
             "en": "English", "zh-CN": "Simplified Chinese (简体中文)",
             "zh-TW": "Traditional Chinese (繁體中文)", "ja": "Japanese (日本語)",
             "ko": "Korean (한국어)", "es": "Spanish (Español)",

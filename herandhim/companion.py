@@ -108,6 +108,7 @@ class ChoiceError(ValueError):
 
 
 _TEXT_DEFAULTS_BY_LANG: dict[str, dict[str, str]] = {
+    "th":    {"userName": "เธอ",   "companionName": "โคมิ"},
     "zh-CN": {"userName": "主人",  "companionName": "小爪"},
     "zh-TW": {"userName": "主人",  "companionName": "小爪"},
     "ja":    {"userName": "あなた", "companionName": "Claw"},

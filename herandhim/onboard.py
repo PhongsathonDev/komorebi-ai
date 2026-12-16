@@ -395,6 +395,7 @@ _COUNTRIES: list[tuple[str, str, str]] = [
 ]
 
 _LANGUAGES: list[tuple[str, str, str]] = [
+    ("th",    "ภาษาไทย",  "Thai"),
     ("zh-CN", "简体中文",  "Mainland Chinese"),
     ("zh-TW", "繁體中文",  "Traditional Chinese"),
     ("en",    "English",   "British/American/etc."),
@@ -1847,6 +1848,7 @@ def _generate_persona_file_cn(ch: dict, context_dir: str) -> None:
     # the language to default to for proactive messages / silences.
     lang_code = ch.get("userLanguage", "en")
     lang_label = {
+        "th": "ภาษาไทย",
         "zh-CN": "简体中文", "zh-TW": "繁體中文", "en": "English",
         "ja": "日本語", "ko": "한국어", "es": "Español",
         "fr": "Français", "de": "Deutsch",
@@ -1854,6 +1856,10 @@ def _generate_persona_file_cn(ch: dict, context_dir: str) -> None:
     country_label = ch.get("userCountry", "") or "unspecified"
     # Localized instruction so the LLM sees a section it can naturally follow.
     _LOCALE_TEMPLATES = {
+        "th":    ("## ภาษาหลัก",
+                  f"อีกฝ่ายใช้ {lang_label} ({country_label}) เป็นหลัก "
+                  "สำหรับข้อความทักก่อนหรือตอนที่อีกฝ่ายยังไม่เริ่มคุยให้ใช้ภาษานี้ "
+                  "เวลาตอบกลับให้ใช้ภาษาเดียวกับข้อความล่าสุดของอีกฝ่าย"),
         "zh-CN": ("## 默认语言",
                   f"对方默认使用 {lang_label}（{country_label}）。"
                   "proactive 消息和无 user 输入的场景，用这门语言。"
@@ -2006,6 +2012,7 @@ def _generate_persona_file_en(ch: dict, context_dir: str) -> None:
     # it for the actual conversation.
     lang_code = ch.get("userLanguage", "en")
     lang_label = {
+        "th":    "Thai (ภาษาไทย)",
         "zh-CN": "Simplified Chinese (简体中文)",
         "zh-TW": "Traditional Chinese (繁體中文)",
         "en":    "English",

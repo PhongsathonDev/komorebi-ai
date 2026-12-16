@@ -46,6 +46,7 @@ def identity_signature(choices: dict) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 _LANG_NAMES = {
+    "th": "Thai (ภาษาไทย)",
     "ja": "Japanese (日本語)", "ko": "Korean (한국어)",
     "es": "Spanish (Español)", "fr": "French (Français)",
     "de": "German (Deutsch)",
@@ -105,8 +106,13 @@ def _localize(context_dir: str, lang_code: str, marker_value: str) -> None:
     from ..main import _build_provider
     provider = _build_provider()
 
+    targets = (
+        ("profile/PROFILE.md",)
+        if (lang_code or "").lower().startswith("th")
+        else _TARGETS
+    )
     done = 0
-    for rel in _TARGETS:
+    for rel in targets:
         path = os.path.join(context_dir, rel)
         try:
             with open(path, "r", encoding="utf-8") as f:

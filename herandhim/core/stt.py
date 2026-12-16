@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 _DEEPGRAM_BASE = "https://api.deepgram.com/v1/listen"
 
-_FALLBACK_LANGUAGES = ("zh", "en", "ja", "ko", "es", "fr", "de")
+_FALLBACK_LANGUAGES = ("th", "zh", "en", "ja", "ko", "es", "fr", "de")
 
 _NO_KEY_MSG = (
     "Voice messages are not enabled yet.\n\n"
