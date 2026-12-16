@@ -287,10 +287,7 @@ Key `herandhim.json` sections added in Komorebi AI (see [`herandhim.example.json
 ```
 
 <details>
-<summary>Supported LLMs (16 providers), Vision, Voice (STT/TTS), Memory &amp; 13 Image Backends</summary>
-
-### Supported LLMs (`HERANDHIM_<PROVIDER>_API_KEY` or `HERANDHIM_LLM_PROVIDER`)
-DeepSeek (`deepseek-chat`), OpenAI (`gpt-4o-mini`), Claude (`claude-sonnet-4-20250514`), Gemini (`gemini-2.5-flash`), OpenRouter, Grok (`xAI`), Kimi (`Moonshot`), GLM (`Zhipu`), Qwen (`Alibaba`), Mistral, Groq, Together, SiliconFlow, **Ollama** (local), **LM Studio** (local), and any OpenAI-compatible `custom` endpoint.
+<summary>Vision, Voice (STT/TTS), Memory &amp; 13 Image Backends</summary>
 
 - **Vision quota guard:** Configure `llm.vision` (or set a Gemini key) so only turns with new images route to the Vision model; historical images collapse to text summaries so regular text turns immediately return to your primary LLM.
 - **Voice (STT / TTS):** Deepgram or local `faster-whisper` (`pip install "herandhim[stt-local]"`); ElevenLabs, Edge TTS (incl. Thai voices), or local `piper` / `kokoro` (`pip install "herandhim[tts-local]"` + `ffmpeg` on PATH).
@@ -298,6 +295,32 @@ DeepSeek (`deepseek-chat`), OpenAI (`gpt-4o-mini`), Claude (`claude-sonnet-4-202
 - **Memory & Compaction:** Write-time consolidation + optional overnight consolidation + idle-only structured compaction + `pinned: true` protection on throwback photos.
 
 </details>
+
+---
+
+## 🧠 Supported LLMs
+
+**16 providers.** Set one key and it's auto-detected (`HERANDHIM_<PROVIDER>_API_KEY`),
+or pin it with `HERANDHIM_LLM_PROVIDER`. Two run **fully local** — no key, no cloud.
+
+| Provider | Key env var | Default model |
+|----------|-------------|---------------|
+| **DeepSeek** | `HERANDHIM_DEEPSEEK_API_KEY` | `deepseek-chat` |
+| **OpenAI** | `HERANDHIM_OPENAI_API_KEY` | `gpt-4o-mini` |
+| **Claude (Anthropic)** | `HERANDHIM_CLAUDE_API_KEY` | `claude-sonnet-4-20250514` |
+| **Gemini (Google)** | `HERANDHIM_GEMINI_API_KEY` | `gemini-2.5-flash` |
+| **OpenRouter** | `HERANDHIM_OPENROUTER_API_KEY` | `deepseek/deepseek-chat` |
+| **Grok (xAI)** | `HERANDHIM_GROK_API_KEY` | `grok-3` |
+| **Kimi (Moonshot)** | `HERANDHIM_KIMI_API_KEY` | `moonshot-v1-128k` |
+| **GLM (Zhipu)** | `HERANDHIM_GLM_API_KEY` | `glm-4-flash` |
+| **Qwen (Alibaba)** | `HERANDHIM_QWEN_API_KEY` | `qwen-plus` |
+| **Mistral** | `HERANDHIM_MISTRAL_API_KEY` | `mistral-large-latest` |
+| **Groq** | `HERANDHIM_GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| **Together** | `HERANDHIM_TOGETHER_API_KEY` | `meta-llama/Llama-3.3-70B-Instruct-Turbo` |
+| **SiliconFlow** | `HERANDHIM_SILICONFLOW_API_KEY` | `deepseek-ai/DeepSeek-V3` |
+| **Ollama** 🏠 local | *none* | `llama3.1` |
+| **LM Studio** 🏠 local | *none* | your loaded model |
+| **Custom** | `HERANDHIM_CUSTOM_API_KEY` | any OpenAI-compatible endpoint |
 
 ---
 

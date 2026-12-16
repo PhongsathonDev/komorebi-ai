@@ -417,3 +417,28 @@ def test_cli_thai_stdout_does_not_crash_on_cp1252_console(tmp_path):
     assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
     parsed = json.loads(proc.stdout.decode("utf-8"))
     assert parsed["ok"] is True
+
+
+def test_legacy_relationship_json_without_start_mode_loads_without_recursion(tmp_path):
+    """Legacy pre-Phase-4 relationship.json lacking start_mode/dating_confirmed must not recurse."""
+    from herandhim.core.memory.emotional_graph import RelationshipStore
+
+    legacy_high = tmp_path / "rel_high" / "relationship.json"
+    legacy_high.parent.mkdir(parents=True, exist_ok=True)
+    legacy_high.write_text(
+        json.dumps({d: 60.0 for d in RelationshipStore.DIMENSIONS}),
+        encoding="utf-8",
+    )
+    store_high = RelationshipStore(str(legacy_high.parent))
+    assert store_high.get_closeness() >= 50.0
+    assert store_high.get_stage() == "dating"
+
+    legacy_low = tmp_path / "rel_low" / "relationship.json"
+    legacy_low.parent.mkdir(parents=True, exist_ok=True)
+    legacy_low.write_text(
+        json.dumps({d: 20.0 for d in RelationshipStore.DIMENSIONS}),
+        encoding="utf-8",
+    )
+    store_low = RelationshipStore(str(legacy_low.parent))
+    assert store_low.get_closeness() == 20.0
+    assert store_low.get_stage() == "just_met"

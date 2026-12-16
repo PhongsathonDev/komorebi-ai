@@ -422,7 +422,7 @@ class RelationshipStore:
             sm = data.get("start_mode")
             if sm in ("just_met", "dating"):
                 self._start_mode = sm
-            elif "dating_confirmed" not in data and self.get_closeness() >= 50.0:
+            elif "dating_confirmed" not in data and self._closeness_unlocked() >= 50.0:
                 # Backward-compat for legacy installs already at >= 50
                 self._dating_confirmed = True
             if "dating_confirmed" in data:
@@ -480,13 +480,16 @@ class RelationshipStore:
 
     # ── Progression & Stage Queries ───────────────────────────────────────────
 
+    def _closeness_unlocked(self) -> float:
+        if not self._data:
+            return 12.0
+        return sum(self._data.get(d, 12.0) for d in self.DIMENSIONS) / len(self.DIMENSIONS)
+
     def get_closeness(self) -> float:
         """Return overall closeness score (0-100)."""
         with self._lock:
             self._sync_from_disk_locked()
-            if not self._data:
-                return 12.0
-            return sum(self._data.get(d, 12.0) for d in self.DIMENSIONS) / len(self.DIMENSIONS)
+            return self._closeness_unlocked()
 
     def get_stage(self) -> str:
         """Return one of: 'just_met', 'getting_close', 'dating', 'deeply_bonded'."""

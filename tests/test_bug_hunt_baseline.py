@@ -57,3 +57,16 @@ def test_switching_herandhim_home_env_mid_process_isolates_config_and_daemon(
     monkeypatch.setattr(config, "_HERANDHIM_BASE", home_c)
     assert config.HERANDHIM_HOME == home_c
     assert config.get_str("agent", "language", default="") == "en"
+
+
+def test_daemon_status_cleans_stale_pid_without_crashing(monkeypatch, tmp_path):
+    """Stale PID files (common after reboot on Windows) must clean up cleanly, not raise OSError."""
+    monkeypatch.setenv("HERANDHIM_HOME", str(tmp_path))
+    dead_pid = 99999999
+    daemon._write_pid(dead_pid)
+    daemon._write_meta({"pid": dead_pid, "port": 7788})
+
+    assert daemon._is_alive(dead_pid) is False
+    assert daemon.daemon_status() is None
+    assert not (tmp_path / "herandhim.pid").exists()
+    assert not (tmp_path / "daemon.meta.json").exists()

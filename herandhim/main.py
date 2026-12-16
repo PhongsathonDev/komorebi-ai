@@ -14,6 +14,7 @@ import argparse
 import logging
 import os
 import sys
+import time
 
 from . import config
 from .core.persistent_agent import PersistentAgent
@@ -369,8 +370,28 @@ def _run_foreground(args) -> None:
             bots = await start_channels(provider, startup_channels, fastapi_app=app)
             web_app_module._active_bots.extend(bots)
 
+    from .daemon import _cleanup_pid, _is_alive, _write_meta, _write_pid, read_pid
+
+    wrote_fg_pid = False
+    existing_pid = read_pid()
+    if not existing_pid or existing_pid == os.getpid() or not _is_alive(existing_pid):
+        _write_pid(os.getpid())
+        _write_meta({
+            "pid": os.getpid(),
+            "port": port,
+            "cwd": str(config.HERANDHIM_HOME),
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "config_path": getattr(args, "config", None),
+            "channels": startup_channels,
+        })
+        wrote_fg_pid = True
+
     print(f"[HerAndHim] Web dashboard: http://localhost:{port}")
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    try:
+        uvicorn.run(app, host=host, port=port, log_level="info")
+    finally:
+        if wrote_fg_pid and read_pid() == os.getpid():
+            _cleanup_pid()
 
 
 def _cmd_stop(args) -> None:
@@ -633,11 +654,25 @@ def _build_parser() -> argparse.ArgumentParser:
 # ── Entry point ──────────────────────────────────────────────────────────────
 
 def _configure_stdio() -> None:
-    """Ensure UTF-8 console output and safe fallback when pythonw.exe has None stdio."""
+    """Ensure UTF-8 console output and log-file fallback when pythonw.exe has None stdio."""
+    log_handle = None
     for stream_name in ("stdout", "stderr"):
         stream = getattr(sys, stream_name, None)
         if stream is None:
-            setattr(sys, stream_name, open(os.devnull, "w", encoding="utf-8", errors="replace"))
+            if log_handle is None:
+                try:
+                    log_dir = config.HERANDHIM_HOME
+                    log_dir.mkdir(parents=True, exist_ok=True)
+                    log_handle = open(
+                        log_dir / "daemon.log",
+                        "a",
+                        encoding="utf-8",
+                        errors="replace",
+                        buffering=1,
+                    )
+                except OSError:
+                    log_handle = open(os.devnull, "w", encoding="utf-8", errors="replace")
+            setattr(sys, stream_name, log_handle)
         elif hasattr(stream, "reconfigure"):
             try:
                 stream.reconfigure(encoding="utf-8", errors="replace")

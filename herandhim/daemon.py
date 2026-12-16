@@ -85,13 +85,21 @@ def start_daemon(
     home = str(config.HERANDHIM_HOME)
     os.makedirs(home, exist_ok=True)
 
-    proc = subprocess.Popen(
-        cmd,
-        stdout=log_handle,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-        cwd=home,
-    )
+    popen_kwargs: dict = {
+        "stdout": log_handle,
+        "stderr": subprocess.STDOUT,
+        "cwd": home,
+    }
+    if os.name == "nt":
+        detached = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+        new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        popen_kwargs["creationflags"] = detached | new_group
+        popen_kwargs["stdin"] = subprocess.DEVNULL
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    log_handle.close()
 
     _write_pid(proc.pid)
 
@@ -132,10 +140,11 @@ def stop_daemon() -> None:
     print(f"[HerAndHim] Stopping daemon (PID {pid})...", end=" ", flush=True)
     try:
         os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        print("already stopped.")
-        _cleanup_pid()
-        return
+    except (ProcessLookupError, OSError):
+        if not _is_alive(pid):
+            print("already stopped.")
+            _cleanup_pid()
+            return
 
     # Wait up to 10 seconds for graceful shutdown
     for _ in range(20):
@@ -145,10 +154,23 @@ def stop_daemon() -> None:
 
     if _is_alive(pid):
         print("forcing...", end=" ", flush=True)
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        if os.name == "nt":
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    timeout=10,
+                )
+            except OSError:
+                pass
+        else:
+            force_sig = getattr(signal, "SIGKILL", signal.SIGTERM)
+            try:
+                os.kill(pid, force_sig)
+            except (ProcessLookupError, OSError):
+                pass
         time.sleep(0.5)
 
     _cleanup_pid()
@@ -236,10 +258,33 @@ def _read_meta() -> dict:
 
 
 def _is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            process_query_limited = 0x1000
+            still_active = 259
+            handle = kernel32.OpenProcess(process_query_limited, False, int(pid))
+            if not handle:
+                return ctypes.GetLastError() == 5  # ERROR_ACCESS_DENIED => alive
+            try:
+                exit_code = ctypes.c_ulong(0)
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return exit_code.value == still_active
+                return True
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            pass
     try:
         os.kill(pid, 0)
         return True
-    except (ProcessLookupError, PermissionError):
+    except PermissionError:
+        return True
+    except (ProcessLookupError, OSError):
         return False
 
 
