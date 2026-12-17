@@ -2087,7 +2087,8 @@ Don't repeat this if `bot_name` already exists in memory.
                 from . import life_sim as _life_sim
                 from .life_world import MiniArcStore, SideCastStore
 
-                _life_status = _life_sim.get_current_activity(bot_now)
+                _occ = _life_sim.resolve_companion_occupation(self.persona_instruction or "")
+                _life_status = _life_sim.get_current_activity(bot_now, occupation=_occ)
                 _busy_active = _life_sim.should_apply_busy_mode(
                     str(_life_status.get("availability") or "free"),
                     enabled=config.busy_mode_enabled(),
@@ -2115,10 +2116,17 @@ Don't repeat this if `bot_name` already exists in memory.
                     _add(1, _life_dir)
 
                 if not crisis_active:
+                    _ledger_dir = _life_sim.TodayStateLedger().format_for_volatile(
+                        session_id=self.session_id or "default",
+                        is_thai=_is_th,
+                        now=bot_now,
+                    )
+                    if _ledger_dir:
+                        _add(1, _ledger_dir)
                     _arc_dir = MiniArcStore().format_for_volatile(lang=_ll)
                     if _arc_dir:
                         _add(2, _arc_dir)
-                    _cast_dir = SideCastStore().format_for_volatile(lang=_ll)
+                    _cast_dir = SideCastStore().format_for_volatile(lang=_ll, occupation=_occ)
                     if _cast_dir:
                         _add(3, _cast_dir)
 
@@ -2585,6 +2593,21 @@ Don't repeat this if `bot_name` already exists in memory.
                 v = fact.get("value", "")
                 if k and v:
                     self.memory.remember_companion_fact(k, v)
+
+            # Today's Self-State Ledger (9.3): persist daily routine/state claims
+            _today_claims = getattr(parsed, "today_state_claims", None) or []
+            if _today_claims:
+                try:
+                    from . import life_sim as _life_sim
+                    from . import timectx as _tctx
+
+                    _life_sim.TodayStateLedger().record_claims(
+                        _today_claims,
+                        session_id=self.session_id or "default",
+                        now=_tctx.now_in_bot_tz(),
+                    )
+                except Exception:
+                    pass
 
             # Personal Mini-Arc updates (6.2) from single-call sidecar
             if parsed.user_advice_given or parsed.arc_update:

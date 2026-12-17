@@ -843,10 +843,15 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
     _bias = _yesterday_mood_bias(is_zh, is_th=is_th)
 
     # Persistent side-cast & personal mini-arcs (6.2)
+    _occupation = _life_sim.resolve_companion_occupation(persona)
     side_cast_block = ""
     mini_arcs_block = ""
     try:
-        side_cast_block = SideCastStore().format_for_planner(lang=lang_code)
+        side_cast_block = SideCastStore().format_for_planner(
+            lang=lang_code,
+            occupation=_occupation,
+            country=_country,
+        )
         arc_store = MiniArcStore()
         arc_store.increment_daily_progress(now.date().isoformat())
         mini_arcs_block = arc_store.format_for_planner(lang=lang_code)
@@ -891,8 +896,14 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
 
     rel_stage, _dating_confirmed = _get_relationship_stage()
     rel_stage_rule = _build_relationship_stage_rule(rel_stage, lang_code)
+    _country_upper = (_country or "").strip().upper()
+    _is_student = _occupation == "student"
 
     if is_zh:
+        _occ_rule_zh = (
+            "\n- 你的身份是在读学生，工作日安排请围绕上课、自习、社团与宿舍日常，不要出现上班、同事或办公室内容。"
+            if _is_student else ""
+        )
         prompt = f"""你要为自己规划今天一整天的日程。你就是下面这个角色，请完全代入。
 这份日程用于系统实时查询你当下「在做什么、在哪里、方不方便回复」。
 
@@ -935,9 +946,32 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
 - `"busy"`: 专注工作/开会/赶工，回复会变短或稍晚
 - `"commuting"`: 通勤/坐车/路上
 - `"sleeping"`: 睡觉/已睡着
-请把上述固定人物与连载小日常（Mini-Arcs）自然安排进今天的格子里。只输出合法 JSON。
+请把上述固定人物与连载小日常（Mini-Arcs）自然安排进今天的格子里。{_occ_rule_zh}只输出合法 JSON。
 """
     elif is_th:
+        if _country_upper == "JP":
+            _locale_rule_th = (
+                "ใส่รายละเอียดการใช้ชีวิตในเมืองญี่ปุ่นให้สมจริง (เช่น เดินหรือขึ้นรถไฟในเมือง แวะร้านสะดวกซื้อหรือคาเฟ่ประจำ ช่วงเวลาเข้านอน 00:00-01:00)"
+            )
+        elif _country_upper and _country_upper not in ("TH", "OTHER"):
+            _locale_rule_th = (
+                "ใส่รายละเอียดการเดินทาง ร้านประจำ และบรรยากาศให้ตรงกับประเทศ/เมืองที่เธออาศัยอยู่ รวมถึงเวลาเข้านอน 00:00-01:00"
+            )
+        else:
+            _locale_rule_th = (
+                "ใส่รายละเอียดที่เป็นธรรมชาติ (เช่น เดินทาง BTS/MRT, ซื้อกาแฟร้านประจำ, ช่วงพักเบรกสั้นๆ, เวลาเข้านอน 00:00-01:00)"
+            )
+
+        if _is_student:
+            _occ_rule_th = (
+                "วันจันทร์-ศุกร์ให้เป็นจังหวะของนักเรียน/นักศึกษา (เข้าคลาสเรียน อ่านหนังสือที่ห้องสมุด/คาเฟ่ พักเที่ยงกับเพื่อน/รุ่นพี่ชมรม กิจกรรมหอพัก) "
+                "**ห้าม**เขียนว่าทำงานออฟฟิศ ประชุมงาน หรือกินข้าวกับเพื่อนร่วมงานเด็ดขาด ส่วนเสาร์-อาทิตย์ให้ตื่นสายและชิลขึ้น"
+            )
+        else:
+            _occ_rule_th = (
+                "วันจันทร์-ศุกร์ให้มีจังหวะงานตรงกับอาชีพในโปรไฟล์ (พักเที่ยง ช่วงยุ่งติดพัน ช่วงพักเบรกสั้นๆ) ส่วนเสาร์-อาทิตย์ให้ตื่นสายและชิลขึ้น"
+            )
+
         prompt = f"""วางแผนตารางชีวิตทั้งวันของตัวเธอเองตั้งแต่ตื่นนอนจนเข้านอน โดยสวมบทบาทตามตัวตนด้านล่างนี้ให้สมจริงที่สุด
 ตารางนี้จะถูกใช้เช็กแบบเรียลไทม์ว่า "ตอนนี้เธอกำลังทำอะไร อยู่ที่ไหน และว่างตอบแชทแค่ไหน"
 
@@ -959,9 +993,10 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
 {realtime_block}
 
 ## กติกาความสมจริง
-1. ใส่รายละเอียดที่เป็นธรรมชาติของคนไทยจริงๆ (เช่น เดินทาง BTS/MRT, ซื้อกาแฟร้านประจำ, พักเที่ยงกับเพื่อนร่วมงาน, ช่วงอู้งานสั้นๆ, ช่วงยุ่งติดพัน, เวลาเข้านอน 00:00-01:00)
-2. วันจันทร์-ศุกร์ให้มีจังหวะงานตรงกับอาชีพในโปรไฟล์ ส่วนเสาร์-อาทิตย์ให้ตื่นสายและชิลขึ้น
+1. {_locale_rule_th}
+2. {_occ_rule_th}
 3. ถักทอตัวละครรอง (Side-Cast) และเรื่องราวต่อเนื่อง (Mini-Arcs) ด้านบนให้ดำเนินต่อในวันนี้ด้วย
+4. ช่วงดึกตั้งแต่ 21:30 น. เป็นต้นไป ให้เป็นกิจกรรมพักผ่อนเบาๆ ในห้อง/หอ เตรียมเข้านอน ไม่เริ่มงานใหญ่หรือออกไปข้างนอกแล้ว
 
 {rel_stage_rule}
 
@@ -983,12 +1018,16 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
 ค่า `availability` ใช้ได้เฉพาะ 5 ค่านี้:
 - `"free"`: ว่างมาก พักผ่อน เล่นมือถือ คุยเพลิน
 - `"light_busy"`: ทำอะไรเบาๆ กินข้าว เดินเล่น พอตอบแชทได้เรื่อยๆ
-- `"busy"`: ติดงาน ประชุม โฟกัสจริงจัง (ตอบสั้นหรือตอบช้าลง)
+- `"busy"`: ติดงาน/เข้าเรียน โฟกัสจริงจัง (ตอบสั้นหรือตอบช้าลง)
 - `"commuting"`: กำลังเดินทาง รถติด นั่งรถไฟฟ้า
 - `"sleeping"`: หลับ/เข้านอนแล้ว
 ตอบกลับเป็น JSON ที่ถูกต้องเท่านั้น
 """
     else:
+        _occ_rule_en = (
+            "\n- Since you are a student, structure weekday slots around classes, studying, campus/cafe breaks, and dorm life — never office work or coworkers."
+            if _is_student else ""
+        )
         prompt = f"""You're planning your whole day for yourself from waking (~07:00) until bedtime (~00:30).
 This structured schedule powers live status checks ("what am I doing right now, where am I, and how available am I to text?").
 
@@ -1011,7 +1050,7 @@ This structured schedule powers live status checks ("what am I doing right now, 
 {rel_stage_rule}
 
 ## Requirements
-- Create at least 24 chronological slots covering 07:00 through sleep (~00:30), with concrete sensory/daily details matching your job, city, weather, side-cast characters, and ongoing mini-arcs.
+- Create at least 24 chronological slots covering 07:00 through sleep (~00:30), with concrete sensory/daily details matching your job, city, weather, side-cast characters, and ongoing mini-arcs.{_occ_rule_en}
 - Output VALID JSON ONLY (no commentary outside JSON):
 {{
   "mood": "{mood}",

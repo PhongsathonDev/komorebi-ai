@@ -50,7 +50,7 @@
        - แยก `bot_now = timectx.now_in_bot_tz()` (เช็กตารางชีวิตแฟน `life_sim.get_current_activity(bot_now)`) กับ `user_now = timectx.now_in_user_tz()` (เช็ก `quiet_hours`, `evaluate_hard_gates`, `likely_active`, และช่วงเวลาทักมื้ออาหาร/มอนิ่งใน `_build_prompt`, `_build_candidate_prompt`, `_build_wish_prompt`, `couple_rituals`) เพื่อไม่ให้เด้งปลุก 06:00 เช้าหรือถามข้าวเที่ยงตอน 10:05 อีกเด็ดขาด
     3. เขียน Unit Tests ทดสอบทั้งโหมด `syncClockWithUser=True` (`companionCountry="JP"`, ภาษา `th` → อยู่ญี่ปุ่นแต่ใช้นาฬิกา `Asia/Bangkok` ตรงกัน) และโหมด `syncClockWithUser=False` (`Asia/Tokyo` vs `Asia/Bangkok` → ตอน 06:00 ไทยติด `quiet_hours` และตอน 10:05 ไทยไม่ทักว่าเป็นเวลาเที่ยงของผู้ใช้) แล้วรัน `pytest` ยืนยัน
 
-- [ ] **9.3 ล็อกความต่อเนื่องของอาชีพ ตัวละครรอง และ "บันทึกสิ่งที่พูดไปแล้ววันนี้" (ซ่อม `3.1`, `3.2`, `6.1`, `6.2`)**
+- [x] **9.3 ล็อกความต่อเนื่องของอาชีพ ตัวละครรอง และ "บันทึกสิ่งที่พูดไปแล้ววันนี้" (ซ่อม `3.1`, `3.2`, `6.1`, `6.2`)**
   * **ไฟล์ที่เกี่ยวข้อง:** `herandhim/core/life_world.py`, `herandhim/core/life_sim.py`, `herandhim/core/turn_sidecar.py`, `herandhim/core/agent.py`, `herandhim/scheduler/planner.py`, `tests/`
   * **สิ่งที่ต้องทำ:**
     1. ใน `herandhim/core/life_world.py`:

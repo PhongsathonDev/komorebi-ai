@@ -44,8 +44,18 @@ AVAILABILITY_DELAY_RANGES: dict[str, tuple[float, float]] = {
 
 _TIME_RE = re.compile(r"(\d{1,2}):(\d{2})")
 _MD_SLOT_RE = re.compile(r"^\s*[-*]?\s*(\d{1,2}):(\d{2})\s+(.+?)\s*$")
+_STUDENT_OCC_HEADING_RE = re.compile(
+    r"(?:^|\n)##\s*(?:อาชีพ|Occupation|职业|身份)\s*\n+([^\n#]+)",
+    re.IGNORECASE,
+)
+_STUDENT_OCC_TEXT_RE = re.compile(
+    r"(?:\bstudent\b|นักเรียน|นักศึกษา|นิสิต|ใน\s*มหาลัย|ในระดับมหาวิทยาลัย|在读|大学生|研究生)",
+    re.IGNORECASE,
+)
+_MAX_TODAY_STATE_CLAIMS = 8
 _CALLBACK_LOCK = threading.Lock()
 _PLAN_LOCK = threading.RLock()
+_STATE_LEDGER_LOCK = threading.RLock()
 
 
 @dataclass
@@ -138,6 +148,50 @@ def plan_md_path(base_dir: str | Path | None = None) -> Path:
 
 def callbacks_path(base_dir: str | Path | None = None) -> Path:
     return _calendar_dir(base_dir) / "delayed_callbacks.json"
+
+
+def state_ledger_path(base_dir: str | Path | None = None) -> Path:
+    return _calendar_dir(base_dir) / "today_state_claims.json"
+
+
+def _is_thai_configured() -> bool:
+    lang = (
+        config.get_str("agent", "language", default="")
+        or config.get_str("companion", "userLanguage", default="")
+        or ""
+    ).strip().lower()
+    return lang.startswith("th")
+
+
+def resolve_companion_occupation(persona_text: str = "") -> str:
+    """Resolve the companion's occupation from config or ``persona.md``."""
+    occ = (config.get_str("companion", "companionOccupation", default="") or "").strip().lower()
+    if occ and occ != "other":
+        return occ
+
+    text = (persona_text or "").strip()
+    if not text:
+        persona_dir = config.HERANDHIM_HOME / "context" / "persona"
+        candidates = [persona_dir / "persona.md"]
+        if persona_dir.is_dir():
+            candidates.extend(sorted(p for p in persona_dir.glob("*.md") if p.name != "persona.md"))
+        for path in candidates:
+            if path.is_file():
+                try:
+                    text = path.read_text(encoding="utf-8")
+                    if text.strip():
+                        break
+                except OSError:
+                    continue
+
+    if text:
+        m = _STUDENT_OCC_HEADING_RE.search(text)
+        if m and _STUDENT_OCC_TEXT_RE.search(m.group(1)):
+            return "student"
+        if _STUDENT_OCC_TEXT_RE.search(text):
+            return "student"
+
+    return occ
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -514,37 +568,95 @@ def _linearize_slots(slots: list[ScheduleSlot]) -> list[tuple[int, int, Schedule
     return result
 
 
-def _circadian_fallback_status(now: datetime) -> dict[str, Any]:
+def _circadian_fallback_status(
+    now: datetime,
+    *,
+    occupation: str | None = None,
+    is_thai: bool | None = None,
+) -> dict[str, Any]:
+    occ = (occupation if occupation is not None else resolve_companion_occupation()).strip().lower()
+    th = _is_thai_configured() if is_thai is None else bool(is_thai)
     hour = now.hour
-    if 0 <= hour < 7:
-        avail = "sleeping"
-        act = "sleeping"
-        end = "07:00"
-    elif 7 <= hour < 9:
-        avail = "free"
-        act = "waking up and getting ready"
-        end = "09:00"
-    elif 9 <= hour < 18:
-        avail = "light_busy"
-        act = "going about the day"
-        end = "18:00"
+    mins = hour * 60 + now.minute
+    is_weekend = now.weekday() >= 5
+    loc = ""
+
+    if occ == "student":
+        if 0 <= hour < 7:
+            avail = "sleeping"
+            act = "กำลังหลับพักผ่อนอยู่ในหอ/ห้องนอน" if th else "sleeping in dorm/bedroom"
+            loc = "หอพัก/ห้องนอน" if th else "dorm / bedroom"
+            end = "07:00"
+        elif 7 <= hour < 9:
+            avail = "free"
+            act = "เพิ่งตื่น เตรียมตัวไปเรียน/อ่านหนังสือ" if th else "waking up and getting ready for class/study"
+            loc = "หอพัก/ห้องพัก" if th else "dorm / room"
+            end = "09:00"
+        elif 9 <= hour < 12:
+            avail = "light_busy"
+            if is_weekend:
+                act = "อ่านหนังสือทบทวนบทเรียนช่วงเช้า" if th else "reviewing study notes in the morning"
+                loc = "หอพัก/คาเฟ่" if th else "dorm / study cafe"
+            else:
+                act = "เข้าเรียนช่วงเช้า / จดเลคเชอร์" if th else "attending morning class / taking notes"
+                loc = "มหาลัย" if th else "campus"
+            end = "12:00"
+        elif 12 <= hour < 13:
+            avail = "free"
+            act = "พักเที่ยง หาอะไรกินกับเพื่อน" if th else "having lunch break"
+            loc = "โรงอาหาร/ร้านใกล้มหาลัย" if th else "campus dining / nearby cafe"
+            end = "13:00"
+        elif 13 <= hour < 17:
+            avail = "light_busy"
+            if is_weekend:
+                act = "อ่านหนังสือหรือทำการบ้านเบาๆ ช่วงบ่าย" if th else "studying lightly or relaxing in the afternoon"
+                loc = "คาเฟ่/หอพัก" if th else "study cafe / dorm"
+            else:
+                act = "เรียนคลาสบ่าย / อ่านหนังสือในห้องสมุด" if th else "afternoon class / studying at the library"
+                loc = "มหาลัย/ห้องสมุด" if th else "campus / library"
+            end = "17:00"
+        elif mins < 21 * 60 + 30:
+            avail = "free"
+            act = "เลิกเรียนแล้ว กลับมาพักผ่อนที่หอ หาข้าวเย็นกินหรือทบทวนงานเบาๆ" if th else "done with classes, relaxing in dorm and having dinner"
+            loc = "หอพัก/ห้องพัก" if th else "dorm / room"
+            end = "21:30"
+        else:
+            avail = "free"
+            act = "พักผ่อนอยู่ห้อง เล่นมือถือ/เตรียมตัวเข้านอน" if th else "winding down in dorm/room before bed"
+            loc = "หอพัก/ห้องนอน" if th else "dorm / bedroom"
+            end = "23:59"
     else:
-        avail = "free"
-        act = "winding down"
-        end = "23:59"
+        if 0 <= hour < 7:
+            avail = "sleeping"
+            act = "กำลังหลับพักผ่อน" if th else "sleeping"
+            end = "07:00"
+        elif 7 <= hour < 9:
+            avail = "free"
+            act = "เพิ่งตื่นนอน เตรียมตัวรับเช้าวันใหม่" if th else "waking up and getting ready"
+            end = "09:00"
+        elif 9 <= hour < 18:
+            avail = "light_busy"
+            act = "ทำธุระ/ทำงานตามปกติของวันนี้" if th else "going about the day"
+            end = "18:00"
+        else:
+            avail = "free"
+            act = "พักผ่อนอยู่ห้อง ผ่อนคลายหลังจบวัน" if th else "winding down"
+            end = "23:59"
+
     dmin, dmax = AVAILABILITY_DELAY_RANGES[avail]
     return {
         "time": now.strftime("%H:%M"),
         "start": f"{hour:02d}:00",
         "end": end,
         "activity": act,
-        "location": "",
+        "location": loc,
         "availability": avail,
         "delay_range": [dmin, dmax],
         "mood": "",
         "weather": "",
         "holiday": "",
         "has_plan": False,
+        "occupation": occ,
         "next_free_time": end if avail != "free" else now.strftime("%H:%M"),
     }
 
@@ -553,12 +665,14 @@ def get_current_activity(
     now: datetime | None = None,
     *,
     base_dir: str | Path | None = None,
+    occupation: str | None = None,
 ) -> dict[str, Any]:
     """Return the companion's live activity, location, availability, and next free window."""
     cur = now or timectx.now_in_bot_tz()
+    occ = (occupation if occupation is not None else resolve_companion_occupation()).strip().lower()
     plan = load_structured_plan(cur, base_dir=base_dir)
     if plan is None or not plan.slots:
-        return _circadian_fallback_status(cur)
+        return _circadian_fallback_status(cur, occupation=occ)
 
     linear = _linearize_slots(plan.slots)
     first_start = linear[0][0]
@@ -595,6 +709,7 @@ def get_current_activity(
         "weather": plan.weather,
         "holiday": plan.holiday,
         "has_plan": True,
+        "occupation": occ,
         "next_free_time": next_free,
     }
 
@@ -616,6 +731,14 @@ def should_apply_busy_mode(
     return str(availability or "").strip().lower() in ("busy", "commuting", "sleeping")
 
 
+def _is_late_night_hhmm(hhmm: str) -> bool:
+    m = _TIME_RE.search(str(hhmm or ""))
+    if not m:
+        return False
+    mins = max(0, min(23, int(m.group(1)))) * 60 + max(0, min(59, int(m.group(2))))
+    return mins >= (21 * 60 + 30) or mins < (5 * 60)
+
+
 def build_life_status_directive(
     status: dict[str, Any],
     *,
@@ -630,53 +753,185 @@ def build_life_status_directive(
     loc = (status.get("location") or "").strip()
     avail = str(status.get("availability") or "free")
     next_free = status.get("next_free_time") or status.get("end") or ""
-
-    if not status.get("has_plan") and not busy_mode_active:
-        return ""
+    occ = str(status.get("occupation") or resolve_companion_occupation()).strip().lower()
+    late_night = _is_late_night_hhmm(now_hhmm)
 
     where = f" ({loc})" if loc else ""
+    parts: list[str] = []
     if is_thai:
-        base = f"🕒 สถานะชีวิตตอนนี้ ({now_hhmm}): {act}{where} [availability={avail}]"
-        if not busy_mode_active:
-            return base
-        if avail == "sleeping":
-            return (
-                base
-                + "\n💤 ตอนนี้ดึกมาก/กำลังจะนอนหรือเพิ่งงัวเงียตื่น — ตอบสั้นๆ งัวเงียสมจริง "
-                  "บอกว่าเดี๋ยวพักผ่อนหรือค่อยคุยต่อพรุ่งนี้อย่างอบอุ่น"
+        parts.append(f"🕒 สถานะชีวิตตอนนี้ ({now_hhmm}): {act}{where} [availability={avail}]")
+        if occ == "student":
+            parts.append("🎓 อาชีพปัจจุบัน: นักเรียน/นักศึกษา — ห้ามอ้างว่าทำงานออฟฟิศหรือมีเพื่อนร่วมงาน")
+        if late_night:
+            parts.append(
+                "🌙 กฎเวลาช่วงดึก (หลัง 21:30 น.): ดึกแล้ว ห้ามพูดว่าจะเริ่มทำกิจกรรมที่ใช้เวลานานใน \"วันนี้/คืนนี้\" "
+                "(เช่น อบคุกกี้ ซักผ้า หรือออกไปข้างนอก) ให้พูดเป็นแผนของ \"พรุ่งนี้\" แทน"
             )
-        if avail == "commuting":
-            return (
-                base
-                + f"\n🚆 ตอนนี้กำลังเดินทางอยู่ (จะว่างอีกทีราว {next_free}) — ตอบสั้น กระชับ "
-                  "แล้วบอกว่าจะทักกลับมาเล่าต่อตอนถึงที่หมาย"
-            )
-        return (
-            base
-            + f"\n⏳ ตอนนี้กำลังติดธุระ/ทำงานอยู่ (จะว่างราว {next_free}) — ตอบสั้นๆ น่ารักๆ ไว้ก่อน "
-              "แล้วเดี๋ยวทักกลับมาคุยต่อเมื่อพ้นช่วงยุ่ง"
-        )
+        if busy_mode_active:
+            if avail == "sleeping":
+                parts.append(
+                    "💤 ตอนนี้ดึกมาก/กำลังจะนอนหรือเพิ่งงัวเงียตื่น — ตอบสั้นๆ งัวเงียสมจริง "
+                    "บอกว่าเดี๋ยวพักผ่อนหรือค่อยคุยต่อพรุ่งนี้อย่างอบอุ่น"
+                )
+            elif avail == "commuting":
+                parts.append(
+                    f"🚆 ตอนนี้กำลังเดินทางอยู่ (จะว่างอีกทีราว {next_free}) — ตอบสั้น กระชับ "
+                    "แล้วบอกว่าจะทักกลับมาเล่าต่อตอนถึงที่หมาย"
+                )
+            else:
+                parts.append(
+                    f"⏳ ตอนนี้กำลังติดธุระ/เรียน/ทำงานอยู่ (จะว่างราว {next_free}) — ตอบสั้นๆ น่ารักๆ ไว้ก่อน "
+                    "แล้วเดี๋ยวทักกลับมาคุยต่อเมื่อพ้นช่วงยุ่ง"
+                )
+        return "\n".join(parts)
 
-    base = f"🕒 Right now ({now_hhmm}): {act}{where} [availability={avail}]"
-    if not busy_mode_active:
-        return base
-    if avail == "sleeping":
-        return (
-            base
-            + "\n💤 It's late / you're sleepy — keep your reply short and genuinely drowsy, "
-              "letting them know you'll catch up properly once you're awake."
+    parts.append(f"🕒 Right now ({now_hhmm}): {act}{where} [availability={avail}]")
+    if occ == "student":
+        parts.append("🎓 Role anchor: You are a student — do NOT claim you work in an office or have coworkers.")
+    if late_night:
+        parts.append(
+            "🌙 Late-night rule (21:30+): It's already late tonight — do NOT claim you're about to start "
+            "long activities 'today/tonight' (like baking cookies, laundry, or going out). Frame them as plans for 'tomorrow' instead."
         )
-    if avail == "commuting":
+    if busy_mode_active:
+        if avail == "sleeping":
+            parts.append(
+                "💤 It's late / you're sleepy — keep your reply short and genuinely drowsy, "
+                "letting them know you'll catch up properly once you're awake."
+            )
+        elif avail == "commuting":
+            parts.append(
+                f"🚆 You're commuting right now (free around {next_free}) — send a brief reply "
+                "and let them know you'll text back once you arrive."
+            )
+        else:
+            parts.append(
+                f"⏳ You're currently busy (free around {next_free}) — keep this reply short and warm, "
+                "and pick the conversation back up once you're free."
+            )
+    return "\n".join(parts)
+
+
+class TodayStateLedger:
+    """Per-day, per-session ledger of routine/state claims the companion already stated today."""
+
+    def __init__(self, base_dir: str | Path | None = None) -> None:
+        self._path = state_ledger_path(base_dir)
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    @staticmethod
+    def _load_unlocked(path: Path) -> dict[str, Any]:
+        if not path.is_file():
+            return {"sessions": {}}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("sessions"), dict):
+                return raw
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+        return {"sessions": {}}
+
+    @staticmethod
+    def _normalize_claim(raw: str) -> str:
+        return re.sub(r"\s+", " ", str(raw or "").strip())[:100]
+
+    def get_claims(
+        self,
+        *,
+        session_id: str = "default",
+        now: datetime | None = None,
+    ) -> list[str]:
+        cur = now or timectx.now_in_bot_tz()
+        today_str = cur.date().isoformat()
+        sid = (session_id or "default").strip() or "default"
+        with _STATE_LEDGER_LOCK:
+            data = self._load_unlocked(self._path)
+            entry = data.get("sessions", {}).get(sid)
+            if not isinstance(entry, dict) or str(entry.get("date") or "") != today_str:
+                return []
+            claims = entry.get("claims")
+            if not isinstance(claims, list):
+                return []
+            return [self._normalize_claim(c) for c in claims if self._normalize_claim(c)][:_MAX_TODAY_STATE_CLAIMS]
+
+    def record_claims(
+        self,
+        claims: list[str],
+        *,
+        session_id: str = "default",
+        now: datetime | None = None,
+    ) -> list[str]:
+        cleaned = [self._normalize_claim(c) for c in (claims or []) if self._normalize_claim(c)]
+        if not cleaned:
+            return self.get_claims(session_id=session_id, now=now)
+
+        cur = now or timectx.now_in_bot_tz()
+        today_str = cur.date().isoformat()
+        sid = (session_id or "default").strip() or "default"
+
+        with _STATE_LEDGER_LOCK:
+            data = self._load_unlocked(self._path)
+            sessions = dict(data.get("sessions") or {})
+            entry = sessions.get(sid)
+            if isinstance(entry, dict) and str(entry.get("date") or "") == today_str:
+                existing = [
+                    self._normalize_claim(c)
+                    for c in (entry.get("claims") or [])
+                    if self._normalize_claim(c)
+                ]
+            else:
+                existing = []
+
+            seen = {c.lower() for c in existing}
+            merged = list(existing)
+            for c in cleaned:
+                low = c.lower()
+                if low not in seen:
+                    seen.add(low)
+                    merged.append(c)
+
+            merged = merged[-_MAX_TODAY_STATE_CLAIMS:]
+            sessions[sid] = {"date": today_str, "claims": merged}
+            if len(sessions) > 50:
+                cutoff = (cur.date() - timedelta(days=7)).isoformat()
+                sessions = {
+                    k: v
+                    for k, v in sessions.items()
+                    if k == sid or (isinstance(v, dict) and str(v.get("date") or "") >= cutoff)
+                }
+            _atomic_write_text(
+                self._path,
+                json.dumps({"sessions": sessions}, indent=2, ensure_ascii=False) + "\n",
+            )
+            return merged
+
+    def format_for_volatile(
+        self,
+        *,
+        session_id: str = "default",
+        is_thai: bool = False,
+        now: datetime | None = None,
+    ) -> str:
+        claims = self.get_claims(session_id=session_id, now=now)
+        if not claims:
+            return ""
+        lines = "\n".join(f"- {c}" for c in claims)
+        if is_thai:
+            return (
+                "📝 กิจวัตร/สถานะของวันนี้ที่เธอพูดไปแล้ว (ห้ามทำซ้ำหรือพูดขัดตัวเอง):\n"
+                f"{lines}\n"
+                "(กฎ: ห้ามพูดทำกิจวัตรเดิมซ้ำอีกรอบ เช่น อาบน้ำรอบสอง และถ้าเคยบอกว่าจะเข้านอนแล้วแต่ยังคุยต่อ "
+                "ให้แซวตัวเองขำๆ เช่น \"ไหนบอกจะนอนไง คุยเพลินเลย\" แทนการทำเหมือนไม่เคยพูด)"
+            )
         return (
-            base
-            + f"\n🚆 You're commuting right now (free around {next_free}) — send a brief reply "
-              "and let them know you'll text back once you arrive."
+            "📝 Today's self-state claims you already stated (NEVER repeat or contradict):\n"
+            f"{lines}\n"
+            "(Rule: Never repeat a completed routine like showering a second time. If you already said "
+            "you're going to sleep but are still chatting, playfully tease yourself about staying up instead of contradicting it.)"
         )
-    return (
-        base
-        + f"\n⏳ You're currently busy (free around {next_free}) — keep this reply short and warm, "
-          "and pick the conversation back up once you're free."
-    )
 
 
 def _load_callbacks_unlocked(path: Path) -> list[dict[str, Any]]:
@@ -832,6 +1087,7 @@ __all__ = [
     "PendingCallback",
     "ScheduleSlot",
     "StructuredDailyPlan",
+    "TodayStateLedger",
     "build_life_status_directive",
     "callbacks_path",
     "clear_pending_callbacks",
@@ -846,6 +1102,8 @@ __all__ = [
     "plan_json_path",
     "plan_md_path",
     "render_plan_markdown",
+    "resolve_companion_occupation",
     "save_structured_plan",
     "should_apply_busy_mode",
+    "state_ledger_path",
 ]

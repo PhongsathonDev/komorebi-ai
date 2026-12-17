@@ -25,12 +25,20 @@ from typing import Any
 from .. import config
 from . import timectx
 from .jsonl_utils import atomic_write_json
+from .life_sim import resolve_companion_occupation
 
 logger = logging.getLogger(__name__)
 
 _MAX_OPEN_COMPANION_ARCS = 3
 _VALID_ARC_STATUSES = frozenset({"open", "awaiting_advice", "resolved", "closed"})
 _WORLD_LOCK = threading.RLock()
+_DEFAULT_COWORKER_NAMES = frozenset({
+    "พี่ต้น", "sam", "周哥", "รุ่นพี่เค็น", "ken", "健太前辈",
+})
+
+
+def _configured_country() -> str:
+    return (config.get_str("companion", "companionCountry", default="") or "").strip().upper()
 
 
 def _life_dir(base_dir: str | Path | None = None) -> Path:
@@ -66,100 +74,407 @@ class SideCastStore:
     def path(self) -> Path:
         return self._path
 
-    def load(self, *, auto_seed: bool = True, lang: str = "th") -> dict[str, Any]:
-        with _WORLD_LOCK:
-            data = _read_json(self._path, None)
-            if isinstance(data, dict) and (
-                data.get("characters") or data.get("places") or data.get("pet")
-            ):
-                return data
-        if auto_seed:
-            return self.seed_defaults(lang=lang)
-        return {"characters": [], "places": [], "pet": {}}
+    @staticmethod
+    def _default_side_cast(lang: str, occupation: str, country: str) -> dict[str, Any]:
+        ll = (lang or "en").lower()
+        is_student = (occupation or "").strip().lower() == "student"
+        is_jp = (country or "").strip().upper() == "JP"
 
-    def save(self, data: dict[str, Any]) -> None:
-        with _WORLD_LOCK:
-            _atomic_write_json(self._path, data)
-
-    def seed_defaults(self, lang: str = "th") -> dict[str, Any]:
-        """Seed language-matched default side-cast only when the file does not yet exist."""
-        with _WORLD_LOCK:
-            existing = _read_json(self._path, None)
-            if isinstance(existing, dict) and (
-                existing.get("characters") or existing.get("places") or existing.get("pet")
-            ):
-                return existing
-
-            ll = (lang or "en").lower()
-            if ll.startswith("th"):
-                seeded = {
+        if is_student:
+            if is_jp:
+                if ll.startswith("th"):
+                    return {
+                        "characters": [
+                            {
+                                "name": "ยูอิ",
+                                "role": "best_friend",
+                                "traits": "เพื่อนสนิทที่มหาลัย สายกิน ชอบชวนไปหาของอร่อยและคาเฟ่หลังเลิกคลาส",
+                            },
+                            {
+                                "name": "รุ่นพี่เร็น",
+                                "role": "club_senior",
+                                "traits": "รุ่นพี่ในชมรมที่มหาลัย ใจดี ชอบแวะมาชวนคุยเรื่องกิจกรรมและช่วยติว",
+                            },
+                        ],
+                        "places": [
+                            {
+                                "name": "คาเฟ่แถวมหาลัย (Kissa Komorebi)",
+                                "kind": "study_cafe",
+                                "note": "ร้านกาแฟเงียบๆ ใกล้มหาลัยที่ชอบแวะไปอ่านหนังสือและปั่นรายงาน",
+                            },
+                            {
+                                "name": "ห้องสมุดมหาลัย",
+                                "kind": "campus_spot",
+                                "note": "มุมประจำเวลาเตรียมสอบหรืออ่านหนังสือช่วงบ่าย",
+                            },
+                        ],
+                        "pet": {},
+                    }
+                if ll.startswith("zh"):
+                    return {
+                        "characters": [
+                            {
+                                "name": "由衣",
+                                "role": "best_friend",
+                                "traits": "大学闺蜜，下课常约着一起去探店和喝咖啡",
+                            },
+                            {
+                                "name": "莲学长",
+                                "role": "club_senior",
+                                "traits": "社团里很照顾人的学长，常帮忙划重点和聊社团活动",
+                            },
+                        ],
+                        "places": [
+                            {
+                                "name": "学校附近的木漏日咖啡馆",
+                                "kind": "study_cafe",
+                                "note": "常去自习写报告的安静咖啡馆",
+                            },
+                            {
+                                "name": "大学图书馆",
+                                "kind": "campus_spot",
+                                "note": "准备考试和赶论文时的常驻自习角落",
+                            },
+                        ],
+                        "pet": {},
+                    }
+                return {
                     "characters": [
                         {
-                            "name": "เมย์",
+                            "name": "Yui",
                             "role": "best_friend",
-                            "traits": "เพื่อนสนิทสายกิน ชอบลากไปคาเฟ่ใหม่ๆ และเล่าเรื่องเม้าท์ไวมาก",
+                            "traits": "Close uni friend who always knows cozy cafes around campus after class",
                         },
                         {
-                            "name": "พี่ต้น",
-                            "role": "coworker",
-                            "traits": "รุ่นพี่ที่ทำงานใจดีแต่ชอบโยนไฟล์ด่วนตอนบ่ายสี่โมง",
+                            "name": "Ren-senpai",
+                            "role": "club_senior",
+                            "traits": "Friendly upperclassman from the campus club who helps out with notes and events",
                         },
                     ],
                     "places": [
                         {
-                            "name": "ร้านกาแฟปากซอย (Baanbrew)",
-                            "kind": "regular_cafe",
-                            "note": "ร้านประจำที่ชอบแวะซื้ออเมริกาโน่เย็นตอนเช้า",
+                            "name": "Kissa Komorebi (campus cafe)",
+                            "kind": "study_cafe",
+                            "note": "Quiet study cafe near campus for iced coffee and assignments",
+                        },
+                        {
+                            "name": "University Library",
+                            "kind": "campus_spot",
+                            "note": "Go-to spot for reading and exam prep",
                         },
                     ],
                     "pet": {},
                 }
-            elif ll.startswith("zh"):
-                seeded = {
+
+            if ll.startswith("th"):
+                return {
                     "characters": [
                         {
-                            "name": "小夏",
+                            "name": "เมย์",
                             "role": "best_friend",
-                            "traits": "爱探店的闺蜜，周末常约一起喝咖啡吐槽日常",
+                            "traits": "เพื่อนสนิทสายกิน ชอบชวนไปหาของอร่อยและนั่งเม้าท์หลังเลิกเรียน",
                         },
                         {
-                            "name": "周哥",
-                            "role": "coworker",
-                            "traits": "平时很照顾人但偶尔临近下班才发急件的同事",
+                            "name": "พี่ก้อง",
+                            "role": "club_senior",
+                            "traits": "รุ่นพี่คณะ/ชมรม ใจดี ชอบช่วยติวและคอยชวนทำกิจกรรมมหาลัย",
                         },
                     ],
                     "places": [
                         {
-                            "name": "楼下转角咖啡馆",
+                            "name": "คาเฟ่อ่านหนังสือใกล้มหาลัย",
+                            "kind": "study_cafe",
+                            "note": "ร้านประจำที่ชอบแวะไปนั่งอ่านหนังสือและทำโปรเจกต์",
+                        },
+                        {
+                            "name": "ห้องสมุดคณะ",
+                            "kind": "campus_spot",
+                            "note": "ที่นั่งประจำช่วงใกล้สอบหรือเคลียร์รายงาน",
+                        },
+                    ],
+                    "pet": {},
+                }
+            if ll.startswith("zh"):
+                return {
+                    "characters": [
+                        {
+                            "name": "小夏",
+                            "role": "best_friend",
+                            "traits": "同校闺蜜，下课常约着一起喝奶茶吐槽日常",
+                        },
+                        {
+                            "name": "周学长",
+                            "role": "club_senior",
+                            "traits": "社团/系里很照顾人的学长，经常帮忙划重点",
+                        },
+                    ],
+                    "places": [
+                        {
+                            "name": "学校旁边的自习咖啡馆",
+                            "kind": "study_cafe",
+                            "note": "常点冰美式、适合赶论文和复习的老地方",
+                        },
+                    ],
+                    "pet": {},
+                }
+            return {
+                "characters": [
+                    {
+                        "name": "Maya",
+                        "role": "best_friend",
+                        "traits": "Close classmate who always knows the best study cafes near campus",
+                    },
+                    {
+                        "name": "Sam",
+                        "role": "club_senior",
+                        "traits": "Friendly upperclassman from the campus club who shares study notes",
+                    },
+                ],
+                "places": [
+                    {
+                        "name": "Campus Study Cafe",
+                        "kind": "study_cafe",
+                        "note": "Go-to quiet cafe near campus for reading and assignments",
+                    },
+                ],
+                "pet": {},
+            }
+
+        if is_jp:
+            if ll.startswith("th"):
+                return {
+                    "characters": [
+                        {
+                            "name": "ยูอิ",
+                            "role": "best_friend",
+                            "traits": "เพื่อนสนิทสายกิน ชอบลากไปคาเฟ่ใหม่ๆ ในเมืองและเล่าเรื่องเม้าท์ไวมาก",
+                        },
+                        {
+                            "name": "รุ่นพี่เค็น",
+                            "role": "coworker",
+                            "traits": "รุ่นพี่ที่ทำงานใจดี แต่ชอบฝากงานด่วนช่วงเย็น",
+                        },
+                    ],
+                    "places": [
+                        {
+                            "name": "ร้านกาแฟแถวสถานี (Kissa Komorebi)",
+                            "kind": "regular_cafe",
+                            "note": "ร้านประจำใกล้สถานีที่ชอบแวะซื้ออเมริกาโน่เย็นตอนเช้า",
+                        },
+                    ],
+                    "pet": {},
+                }
+            if ll.startswith("zh"):
+                return {
+                    "characters": [
+                        {
+                            "name": "由衣",
+                            "role": "best_friend",
+                            "traits": "爱探店的闺蜜，周末常约一起喝咖啡吐槽日常",
+                        },
+                        {
+                            "name": "健太前辈",
+                            "role": "coworker",
+                            "traits": "平时很照顾人但偶尔临近下班才发急件的前辈",
+                        },
+                    ],
+                    "places": [
+                        {
+                            "name": "车站旁咖啡馆",
                             "kind": "regular_cafe",
                             "note": "常买冰美式和可颂的老地方",
                         },
                     ],
                     "pet": {},
                 }
-            else:
-                seeded = {
-                    "characters": [
-                        {
-                            "name": "Maya",
-                            "role": "best_friend",
-                            "traits": "Close friend who always knows the newest brunch spot and texts voice notes",
-                        },
-                        {
-                            "name": "Sam",
-                            "role": "coworker",
-                            "traits": "Friendly senior teammate who somehow remembers urgent edits at 4pm",
-                        },
-                    ],
-                    "places": [
-                        {
-                            "name": "Corner Roasters",
-                            "kind": "regular_cafe",
-                            "note": "Go-to neighborhood coffee shop for iced americano",
-                        },
-                    ],
-                    "pet": {},
-                }
+            return {
+                "characters": [
+                    {
+                        "name": "Yui",
+                        "role": "best_friend",
+                        "traits": "Close friend who always knows the newest brunch spot in town",
+                    },
+                    {
+                        "name": "Ken",
+                        "role": "coworker",
+                        "traits": "Friendly senior teammate who somehow remembers urgent edits at 4pm",
+                    },
+                ],
+                "places": [
+                    {
+                        "name": "Station-side Kissa Cafe",
+                        "kind": "regular_cafe",
+                        "note": "Go-to cafe by the station for iced americano",
+                    },
+                ],
+                "pet": {},
+            }
+
+        if ll.startswith("th"):
+            return {
+                "characters": [
+                    {
+                        "name": "เมย์",
+                        "role": "best_friend",
+                        "traits": "เพื่อนสนิทสายกิน ชอบลากไปคาเฟ่ใหม่ๆ และเล่าเรื่องเม้าท์ไวมาก",
+                    },
+                    {
+                        "name": "พี่ต้น",
+                        "role": "coworker",
+                        "traits": "รุ่นพี่ที่ทำงานใจดีแต่ชอบโยนไฟล์ด่วนตอนบ่ายสี่โมง",
+                    },
+                ],
+                "places": [
+                    {
+                        "name": "ร้านกาแฟปากซอย (Baanbrew)",
+                        "kind": "regular_cafe",
+                        "note": "ร้านประจำที่ชอบแวะซื้ออเมริกาโน่เย็นตอนเช้า",
+                    },
+                ],
+                "pet": {},
+            }
+        if ll.startswith("zh"):
+            return {
+                "characters": [
+                    {
+                        "name": "小夏",
+                        "role": "best_friend",
+                        "traits": "爱探店的闺蜜，周末常约一起喝咖啡吐槽日常",
+                    },
+                    {
+                        "name": "周哥",
+                        "role": "coworker",
+                        "traits": "平时很照顾人但偶尔临近下班才发急件的同事",
+                    },
+                ],
+                "places": [
+                    {
+                        "name": "楼下转角咖啡馆",
+                        "kind": "regular_cafe",
+                        "note": "常买冰美式和可颂的老地方",
+                    },
+                ],
+                "pet": {},
+            }
+        return {
+            "characters": [
+                {
+                    "name": "Maya",
+                    "role": "best_friend",
+                    "traits": "Close friend who always knows the newest brunch spot and texts voice notes",
+                },
+                {
+                    "name": "Sam",
+                    "role": "coworker",
+                    "traits": "Friendly senior teammate who somehow remembers urgent edits at 4pm",
+                },
+            ],
+            "places": [
+                {
+                    "name": "Corner Roasters",
+                    "kind": "regular_cafe",
+                    "note": "Go-to neighborhood coffee shop for iced americano",
+                },
+            ],
+            "pet": {},
+        }
+
+    def _auto_heal_if_needed(
+        self,
+        data: dict[str, Any],
+        *,
+        lang: str = "th",
+        occupation: str | None = None,
+        country: str | None = None,
+    ) -> dict[str, Any]:
+        """Auto-heal legacy coworker side-cast entries when the companion is a student."""
+        occ = (occupation if occupation is not None else resolve_companion_occupation()).strip().lower()
+        cntry = (country if country is not None else _configured_country()).strip().upper()
+        if occ != "student":
+            return data
+
+        changed = False
+        chars = list(data.get("characters") or [])
+        for c in chars:
+            if not isinstance(c, dict):
+                continue
+            role = str(c.get("role") or "").strip().lower()
+            name = str(c.get("name") or "").strip()
+            if role == "coworker" and name.lower() in _DEFAULT_COWORKER_NAMES:
+                c["role"] = "club_senior"
+                if name.lower() in ("sam", "ken"):
+                    c["traits"] = "Friendly upperclassman from the campus club who shares study notes"
+                elif name in ("周哥", "健太前辈"):
+                    c["traits"] = "社团/系里很照顾人的学长，经常帮忙划重点"
+                else:
+                    c["traits"] = "รุ่นพี่คณะ/ชมรม ใจดี ชอบช่วยติวและคอยชวนทำกิจกรรมมหาลัย"
+                changed = True
+
+        if cntry == "JP":
+            places = list(data.get("places") or [])
+            for p in places:
+                if not isinstance(p, dict):
+                    continue
+                if str(p.get("name") or "").strip() == "ร้านกาแฟปากซอย (Baanbrew)":
+                    p["name"] = "คาเฟ่แถวมหาลัย (Kissa Komorebi)"
+                    p["kind"] = "study_cafe"
+                    p["note"] = "ร้านกาแฟเงียบๆ ใกล้มหาลัยที่ชอบแวะไปอ่านหนังสือและปั่นรายงาน"
+                    changed = True
+
+        if changed:
+            _atomic_write_json(self._path, data)
+        return data
+
+    def load(
+        self,
+        *,
+        auto_seed: bool = True,
+        lang: str = "th",
+        occupation: str | None = None,
+        country: str | None = None,
+    ) -> dict[str, Any]:
+        with _WORLD_LOCK:
+            data = _read_json(self._path, None)
+            if isinstance(data, dict) and (
+                data.get("characters") or data.get("places") or data.get("pet")
+            ):
+                return self._auto_heal_if_needed(
+                    data,
+                    lang=lang,
+                    occupation=occupation,
+                    country=country,
+                )
+        if auto_seed:
+            return self.seed_defaults(lang=lang, occupation=occupation, country=country)
+        return {"characters": [], "places": [], "pet": {}}
+
+    def save(self, data: dict[str, Any]) -> None:
+        with _WORLD_LOCK:
+            _atomic_write_json(self._path, data)
+
+    def seed_defaults(
+        self,
+        lang: str = "th",
+        *,
+        occupation: str | None = None,
+        country: str | None = None,
+    ) -> dict[str, Any]:
+        """Seed language- and occupation-matched default side-cast only when not yet present."""
+        with _WORLD_LOCK:
+            existing = _read_json(self._path, None)
+            if isinstance(existing, dict) and (
+                existing.get("characters") or existing.get("places") or existing.get("pet")
+            ):
+                return self._auto_heal_if_needed(
+                    existing,
+                    lang=lang,
+                    occupation=occupation,
+                    country=country,
+                )
+
+            occ = (occupation if occupation is not None else resolve_companion_occupation()).strip().lower()
+            cntry = (country if country is not None else _configured_country()).strip().upper()
+            seeded = self._default_side_cast(lang=lang, occupation=occ, country=cntry)
             _atomic_write_json(self._path, seeded)
             return seeded
 
@@ -211,8 +526,14 @@ class SideCastStore:
             self.save(data)
             return data
 
-    def format_for_planner(self, lang: str = "th") -> str:
-        data = self.load(auto_seed=True, lang=lang)
+    def format_for_planner(
+        self,
+        lang: str = "th",
+        *,
+        occupation: str | None = None,
+        country: str | None = None,
+    ) -> str:
+        data = self.load(auto_seed=True, lang=lang, occupation=occupation, country=country)
         lines: list[str] = []
         for c in (data.get("characters") or [])[:4]:
             lines.append(f"- {c.get('name')} ({c.get('role')}): {c.get('traits')}")
@@ -223,8 +544,14 @@ class SideCastStore:
             lines.append(f"- Pet: {pet.get('name')} ({pet.get('kind', '')})")
         return "\n".join(lines)
 
-    def format_for_volatile(self, lang: str = "th") -> str:
-        data = self.load(auto_seed=True, lang=lang)
+    def format_for_volatile(
+        self,
+        lang: str = "th",
+        *,
+        occupation: str | None = None,
+        country: str | None = None,
+    ) -> str:
+        data = self.load(auto_seed=True, lang=lang, occupation=occupation, country=country)
         char_bits = [
             f"{c.get('name')} ({c.get('role')})"
             for c in (data.get("characters") or [])[:3]

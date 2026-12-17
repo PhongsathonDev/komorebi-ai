@@ -61,7 +61,8 @@ Return:
   "narrative_arc": {},
   "crystallization_candidate": {},
   "micro_followup": {},
-  "couple_culture": {}
+  "couple_culture": {},
+  "today_state_claims": []
 }
 
 Rules:
@@ -113,6 +114,11 @@ Rules:
    "user_nickname": "pet name user wants or emerged",
    "companion_nickname": "pet name for companion",
    "ritual": {"name": "short ritual name", "days_of_week": ["fri"], "hour": 21, "prompt_hint": "how to bring it up"}}.
+- today_state_claims: list of short strings (max 5 items, each <= 80 chars) ONLY for
+  concrete daily routines or self-state claims the ASSISTANT just stated about themselves
+  TODAY in their reply (e.g. "อาบน้ำเสร็จแล้ว", "บอกว่าจะเข้านอนแล้ว",
+  "วันนี้ไม่ได้ออกไปไหน", "กินข้าวเที่ยงกับเพื่อนแล้ว", "finished showering",
+  "said I'm going to sleep now"). Return [] if none.
 """
 
 
@@ -193,6 +199,7 @@ class TurnSidecarResult:
     crystallization_candidate: dict[str, Any] = field(default_factory=dict)
     micro_followup: dict[str, Any] = field(default_factory=dict)
     couple_culture: dict[str, Any] = field(default_factory=dict)
+    today_state_claims: list[str] = field(default_factory=list)
 
     @property
     def sentiment_target(self) -> str:
@@ -228,6 +235,7 @@ class TurnSidecarResult:
             "crystallization_candidate": dict(self.crystallization_candidate),
             "micro_followup": dict(self.micro_followup),
             "couple_culture": dict(self.couple_culture),
+            "today_state_claims": list(self.today_state_claims),
         }
 
 
@@ -411,6 +419,19 @@ class TurnSidecar:
                         "prompt_hint": r_hint,
                     }
 
+        # 9.3 Today's Self-State Ledger claims
+        raw_claims = data.get("today_state_claims") or []
+        today_state_claims: list[str] = []
+        seen_claims: set[str] = set()
+        if isinstance(raw_claims, list):
+            for item in raw_claims[:8]:
+                if not isinstance(item, (str, int, float)) or isinstance(item, bool):
+                    continue
+                claim = re.sub(r"\s+", " ", str(item).strip())[:100]
+                if claim and claim.lower() not in seen_claims:
+                    seen_claims.add(claim.lower())
+                    today_state_claims.append(claim)
+
         return TurnSidecarResult(
             sentiment=sentiment,
             intensity=intensity,
@@ -434,6 +455,7 @@ class TurnSidecar:
             crystallization_candidate=crystallization_candidate,
             micro_followup=micro_followup,
             couple_culture=couple_culture,
+            today_state_claims=today_state_claims,
         )
 
     @classmethod
