@@ -32,6 +32,50 @@ _BOT_TZ_FALLBACK = "Asia/Shanghai"
 
 
 
+# Country → default IANA timezone when no specific city or browser tz is set.
+COUNTRY_DEFAULT_TZ: dict[str, str] = {
+    "CN": "Asia/Shanghai",
+    "TW": "Asia/Taipei",
+    "HK": "Asia/Hong_Kong",
+    "MO": "Asia/Macau",
+    "JP": "Asia/Tokyo",
+    "KR": "Asia/Seoul",
+    "SG": "Asia/Singapore",
+    "MY": "Asia/Kuala_Lumpur",
+    "TH": "Asia/Bangkok",
+    "VN": "Asia/Ho_Chi_Minh",
+    "ID": "Asia/Jakarta",
+    "PH": "Asia/Manila",
+    "IN": "Asia/Kolkata",
+    "PK": "Asia/Karachi",
+    "BD": "Asia/Dhaka",
+    "US": "America/New_York",
+    "CA": "America/Toronto",
+    "GB": "Europe/London",
+    "IE": "Europe/Dublin",
+    "AU": "Australia/Sydney",
+    "NZ": "Pacific/Auckland",
+    "DE": "Europe/Berlin",
+    "FR": "Europe/Paris",
+    "ES": "Europe/Madrid",
+    "IT": "Europe/Rome",
+    "NL": "Europe/Amsterdam",
+    "SE": "Europe/Stockholm",
+    "CH": "Europe/Zurich",
+    "PL": "Europe/Warsaw",
+    "PT": "Europe/Lisbon",
+    "AE": "Asia/Dubai",
+    "SA": "Asia/Riyadh",
+    "IL": "Asia/Jerusalem",
+    "TR": "Europe/Istanbul",
+    "BR": "America/Sao_Paulo",
+    "MX": "America/Mexico_City",
+    "AR": "America/Argentina/Buenos_Aires",
+    "ZA": "Africa/Johannesburg",
+    "NG": "Africa/Lagos",
+}
+
+
 # ── Per-request timezone ────────────────────────────────────────────────────
 
 def set_current_timezone(tz_name: str | None) -> contextvars.Token:
@@ -43,20 +87,41 @@ def set_current_timezone(tz_name: str | None) -> contextvars.Token:
 def user_timezone() -> str | None:
     """Resolved IANA timezone for the HUMAN user.
 
-    Order: the per-turn contextvar (set by the web chat from the browser),
-    then the saved ``user.timezone`` config (persisted so Telegram + proactive
-    work too).  ``None`` if neither is known — callers then fall back to the
-    bot's clock.
+    Order:
+      1. The per-turn contextvar (set by the web chat from the browser)
+      2. The saved ``user.timezone`` config (persisted so LINE/Telegram + proactive work too)
+      3. ``companion.userTimezone`` if saved
+      4. ``user.userCountry`` / ``companion.userCountry`` country default (e.g. TH -> Asia/Bangkok)
+      5. Primary chat language fallback: ``th`` -> ``"Asia/Bangkok"``
+      6. ``None`` if none of the above apply
     """
     tz = _current_timezone.get()
     if tz:
         return tz
     try:
         from .. import config as _cfg
-        tz = _cfg.get_str("user", "timezone", default="") or ""
+        tz = (_cfg.get_str("user", "timezone", default="") or "").strip()
+        if tz:
+            return tz
+        tz = (_cfg.get_str("companion", "userTimezone", default="") or "").strip()
+        if tz:
+            return tz
+        country = (
+            _cfg.get_str("user", "userCountry", default="")
+            or _cfg.get_str("companion", "userCountry", default="")
+            or ""
+        ).strip().upper()
+        if country in COUNTRY_DEFAULT_TZ:
+            return COUNTRY_DEFAULT_TZ[country]
     except Exception:
-        tz = ""
-    return tz or None
+        pass
+    try:
+        from . import lang as _lang
+        if _lang.is_thai():
+            return "Asia/Bangkok"
+    except Exception:
+        pass
+    return None
 
 
 def now_in_user_tz():
@@ -77,26 +142,49 @@ def now_in_user_tz():
 
 
 def bot_timezone() -> str:
-    """The AI persona's home timezone (e.g. where Eva 'lives').
+    """The AI persona's home/active clock timezone.
 
-    Resolves in order:
+    When ``companion.syncClockWithUser`` is enabled (default ``True``) and
+    ``user_timezone()`` is known, the companion's clock mirrors the user's
+    timezone while keeping their country/culture intact.
+
+    Otherwise resolves in order:
       1. The current tenant's ``persona.timezone`` config (herandhim.json)
       2. The ``BOT_TIMEZONE`` env var
-      3. ``Asia/Shanghai`` (default — matches bundled Chinese personas)
+      3. ``companion.companionCountry`` default timezone (if configured)
+      4. ``Asia/Shanghai`` (default fallback)
     """
     import os
 
     from .. import config as _cfg
     try:
-        tz = _cfg.get_str("persona", "timezone", default="") or ""
+        if _cfg.sync_clock_with_user():
+            utz = user_timezone()
+            if utz:
+                return utz
+    except Exception:
+        pass
+
+    try:
+        tz = (_cfg.get_str("persona", "timezone", default="") or "").strip()
     except Exception:
         tz = ""
-    tz = tz or os.environ.get("BOT_TIMEZONE") or _BOT_TZ_FALLBACK
-    return tz
+    if tz:
+        return tz
+    env_tz = (os.environ.get("BOT_TIMEZONE") or "").strip()
+    if env_tz:
+        return env_tz
+    try:
+        comp_country = (_cfg.get_str("companion", "companionCountry", default="") or "").strip().upper()
+        if comp_country in COUNTRY_DEFAULT_TZ:
+            return COUNTRY_DEFAULT_TZ[comp_country]
+    except Exception:
+        pass
+    return _BOT_TZ_FALLBACK
 
 
 def now_in_bot_tz():
-    """Return ``datetime.now()`` localized to the AI persona's home timezone.
+    """Return ``datetime.now()`` localized to the AI persona's active timezone.
 
     Always returns a tz-aware datetime — never the container's UTC clock.
     """
@@ -106,5 +194,31 @@ def now_in_bot_tz():
         return datetime.now(ZoneInfo(bot_timezone()))
     except Exception:
         return datetime.now()
+
+
+def resolve_user_and_bot_now(now=None):
+    """Return ``(user_now, bot_now)`` from *now* or current clocks.
+
+    - When *now* is ``None``: returns ``(now_in_user_tz(), now_in_bot_tz())``.
+    - When *now* is timezone-aware: converts *now* to both user and bot timezones.
+    - When *now* is naive (common in legacy unit tests): returns ``(now, now)``.
+    """
+    if now is None:
+        return now_in_user_tz(), now_in_bot_tz()
+    if now.tzinfo is None:
+        return now, now
+    from zoneinfo import ZoneInfo
+
+    b_tz = bot_timezone()
+    u_tz = user_timezone() or b_tz
+    try:
+        user_now = now.astimezone(ZoneInfo(u_tz))
+    except Exception:
+        user_now = now
+    try:
+        bot_now = now.astimezone(ZoneInfo(b_tz))
+    except Exception:
+        bot_now = now
+    return user_now, bot_now
 
 

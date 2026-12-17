@@ -399,7 +399,7 @@ def _build_prompt(
             )
 
     # ── Their day comes first ──────────────────────────────────────────────
-    date_hits = _todays_personal_dates()
+    date_hits = _todays_personal_dates(today=now.date())
     if date_hits:
         labels = "；".join(h.label for h in date_hits[:2])
         if is_cn:
@@ -889,12 +889,21 @@ class ProactiveMessenger:
         *,
         roll_value: float,
         threshold: float,
+        bot_now: datetime | None = None,
     ) -> list[ProactiveCandidate]:
-        """Aggregate proactive candidates from all subsystems into one unified queue."""
+        """Aggregate proactive candidates from all subsystems into one unified queue.
+
+        *now* is the user's local clock (for personal dates, couple rituals,
+        quiet hours, and prompt greetings).  *bot_now* is the companion's local
+        clock (for life-sim schedules, delayed callbacks, drafts, and stores
+        timestamped in ``bot_tz``); defaults to *now* when omitted.
+        """
+        user_now = now
+        b_now = bot_now or user_now
         candidates: dict[str, ProactiveCandidate] = {}
 
         # 1. Personal dates (birthdays, interviews, anniversaries)
-        date_hits = _todays_personal_dates(today=now.date())
+        date_hits = _todays_personal_dates(today=user_now.date())
         if date_hits:
             labels = "; ".join(h.label for h in date_hits[:2])
             candidates["personal_date:today"] = ProactiveCandidate(
@@ -910,7 +919,7 @@ class ProactiveMessenger:
         # 2. Delayed callbacks queued during Busy Mode (6.1)
         try:
             from ..core import life_sim as _life_sim
-            for cb in _life_sim.get_due_callbacks(now, session_id=session_id):
+            for cb in _life_sim.get_due_callbacks(b_now, session_id=session_id):
                 cid = f"callback:{cb.id}"
                 candidates[cid] = ProactiveCandidate(
                     id=cid,
@@ -931,7 +940,7 @@ class ProactiveMessenger:
         # 2.5 Co-Experience focus/media check-ins (8.3)
         try:
             from ..core.co_experience import CoExperienceStore
-            for co_s in CoExperienceStore().due_check_ins(now, session_id=session_id):
+            for co_s in CoExperienceStore().due_check_ins(b_now, session_id=session_id):
                 cid = f"co_exp:{co_s.id}"
                 if co_s.mode == "focus":
                     hint = (
@@ -959,7 +968,7 @@ class ProactiveMessenger:
         # 3. Micro Follow-ups (8.1) & Wishlist items due now
         try:
             from ..core.personal_dates import PersonalDates
-            for mf in PersonalDates().due_followups(now):
+            for mf in PersonalDates().due_followups(b_now):
                 cid = f"followup_date:{mf.id}"
                 note_part = f" ({mf.note})" if mf.note else ""
                 candidates[cid] = ProactiveCandidate(
@@ -981,7 +990,7 @@ class ProactiveMessenger:
         try:
             from .wishlist import WishlistManager
             wl = WishlistManager()
-            due_mf = wl.due_followups(now)
+            due_mf = wl.due_followups(b_now)
             if due_mf:
                 mf_w = due_mf[0]
                 cid = f"followup_wish:{mf_w.id}"
@@ -998,7 +1007,7 @@ class ProactiveMessenger:
                     allow_when_busy=False,
                     metadata={"followup_type": "wishlist", "wish_id": mf_w.id, "wish_text": mf_w.text},
                 )
-            due = wl.due_now(now)
+            due = wl.due_now(b_now)
             for wish, score in due:
                 if f"followup_wish:{wish.id}" in candidates:
                     continue
@@ -1017,7 +1026,7 @@ class ProactiveMessenger:
         except Exception:
             pass
 
-        # 3.5 Couple Rituals (8.2)
+        # 3.5 Couple Rituals (8.2) — anchored to the user's clock (lunch, bedtime…)
         stage_now = "getting_close"
         if agent is not None:
             try:
@@ -1028,7 +1037,7 @@ class ProactiveMessenger:
         if agent is not None and hasattr(agent, "memory") and hasattr(agent.memory, "couple_culture"):
             try:
                 due_rituals = agent.memory.couple_culture.due_rituals(
-                    now,
+                    user_now,
                     stage=stage_now,
                     auto_seed_if_empty=True,
                     is_thai=_lang.is_thai(),
@@ -1052,7 +1061,7 @@ class ProactiveMessenger:
         is_special_today = bool(date_hits)
         if agent is not None and hasattr(agent, "memory") and hasattr(agent.memory, "milestones"):
             try:
-                spec, _ = agent.memory.milestones.is_special_day(today=now.date())
+                spec, _ = agent.memory.milestones.is_special_day(today=user_now.date())
                 is_special_today = is_special_today or bool(spec)
             except Exception:
                 pass
@@ -1061,7 +1070,7 @@ class ProactiveMessenger:
             try:
                 from ..core.image_gen.photo_album import PhotoAlbum
                 tb_list = PhotoAlbum().throwback_candidates(
-                    now=now,
+                    now=b_now,
                     min_age_days=7 if is_special_today else 14,
                     cooldown_days=30,
                 )
@@ -1090,7 +1099,7 @@ class ProactiveMessenger:
         if agent is not None and stage_now != "just_met" and roll_value <= min(1.0, threshold * 1.8):
             try:
                 from ..core.thought_of_you import discover_thought_of_you
-                toy = discover_thought_of_you(agent, is_thai=_lang.is_thai(), now=now)
+                toy = discover_thought_of_you(agent, is_thai=_lang.is_thai(), now=b_now)
                 if toy:
                     candidates[toy["id"]] = ProactiveCandidate(
                         id=toy["id"],
@@ -1143,7 +1152,7 @@ class ProactiveMessenger:
                     pass
 
         # 5. Saved deferred drafts (within 24h TTL)
-        for draft in load_proactive_drafts(now=now):
+        for draft in load_proactive_drafts(now=b_now):
             if draft.id not in candidates:
                 candidates[draft.id] = draft
 
@@ -1245,13 +1254,13 @@ class ProactiveMessenger:
                 )
                 return
 
-            cur = now or timectx.now_in_bot_tz()
-            self._reset_if_new_day(cur.date())
+            user_now, bot_now = timectx.resolve_user_and_bot_now(now)
+            self._reset_if_new_day(user_now.date())
 
             if self._channel_count(channel) >= self._max_daily():
                 return
 
-            if self._in_quiet_hours(cur.hour):
+            if self._in_quiet_hours(user_now.hour):
                 return
 
             if not self._can_deliver(channel):
@@ -1273,11 +1282,12 @@ class ProactiveMessenger:
 
             candidates = self._collect_candidates(
                 session_id,
-                cur,
+                user_now,
                 sentiment_ctx,
                 agent,
                 roll_value=roll_value,
                 threshold=threshold,
+                bot_now=bot_now,
             )
             if not candidates:
                 return
@@ -1286,7 +1296,7 @@ class ProactiveMessenger:
             companion_status: dict[str, Any] = {}
             try:
                 from ..core import life_sim as _life_sim
-                companion_status = _life_sim.get_current_activity(cur)
+                companion_status = _life_sim.get_current_activity(bot_now)
             except Exception:
                 companion_status = {"availability": "free", "activity": ""}
             avail = str(companion_status.get("availability") or "free")
@@ -1306,7 +1316,7 @@ class ProactiveMessenger:
             focus_quiet = False
             try:
                 from ..core.co_experience import CoExperienceStore
-                focus_quiet = CoExperienceStore().is_quiet_focus_active(session_id, now=cur)
+                focus_quiet = CoExperienceStore().is_quiet_focus_active(session_id, now=bot_now)
             except Exception:
                 focus_quiet = False
 
@@ -1315,7 +1325,7 @@ class ProactiveMessenger:
                 allowed, reason = evaluate_hard_gates(
                     cand,
                     session_id=session_id,
-                    now=cur,
+                    now=user_now,
                     quiet_range=quiet_range,
                     max_daily=max_daily,
                     stage=stage,
@@ -1336,7 +1346,7 @@ class ProactiveMessenger:
 
             if not eligible:
                 # Defer worthy non-checkin candidates (e.g. while sleeping/busy) without spending push quota
-                save_proactive_drafts(candidates, now=cur)
+                save_proactive_drafts(candidates, now=bot_now)
                 return
 
             # D-Reflection Editorial Gate
@@ -1345,12 +1355,12 @@ class ProactiveMessenger:
                 provider,
                 eligible,
                 {
-                    "time": cur.strftime("%H:%M"),
+                    "time": user_now.strftime("%H:%M"),
                     "stage": stage,
                     "companion_activity": companion_status.get("activity", ""),
                     "companion_availability": avail,
                     "ignore_streak": presence.get_ignore_streak(session_id),
-                    "sent_last_24h": max(today_cnt, presence.sent_in_last_24h(session_id, now=cur)),
+                    "sent_last_24h": max(today_cnt, presence.sent_in_last_24h(session_id, now=user_now)),
                     "max_daily": max_daily,
                 },
             )
@@ -1358,7 +1368,7 @@ class ProactiveMessenger:
             selected_id = decision.get("selected_id", "")
 
             if action == "defer":
-                save_proactive_drafts(eligible, now=cur)
+                save_proactive_drafts(eligible, now=bot_now)
                 logger.info("[Proactive:%s] D-Reflection deferred candidates to drafts.", channel)
                 return
             if action == "skip":
@@ -1369,7 +1379,7 @@ class ProactiveMessenger:
 
             chosen = next((c for c in eligible if c.id == selected_id), eligible[0])
             target_agent = agent or self._sm.get_or_create(session_id)
-            prompt = self._build_candidate_prompt(chosen, cur, sentiment_ctx, target_agent)
+            prompt = self._build_candidate_prompt(chosen, user_now, sentiment_ctx, target_agent)
 
             logger.info(
                 "[Proactive:%s] Delivering candidate %s (source=%s, message #%d today).",
@@ -1377,17 +1387,18 @@ class ProactiveMessenger:
             )
             delivered = await self._generate_and_send(
                 chat_id,
-                cur,
+                user_now,
                 sentiment_ctx,
                 channel=channel,
                 prompt_override=prompt,
                 candidate=chosen,
+                bot_now=bot_now,
             )
             if delivered:
                 remove_proactive_draft(chosen.id)
                 remaining = [c for c in eligible if c.id != chosen.id and c.source != "checkin"]
                 if remaining:
-                    save_proactive_drafts(remaining, now=cur)
+                    save_proactive_drafts(remaining, now=bot_now)
                 if chosen.source == "wishlist":
                     try:
                         from .wishlist import WishlistManager
@@ -1411,7 +1422,7 @@ class ProactiveMessenger:
                             from ..core.personal_dates import PersonalDates
                             did = str(chosen.metadata.get("date_id") or "")
                             if did:
-                                PersonalDates().mark_checked_in(did, now=cur)
+                                PersonalDates().mark_checked_in(did, now=bot_now)
                         elif ftype == "wishlist":
                             from .wishlist import WishlistManager
                             wid = str(chosen.metadata.get("wish_id") or "")
@@ -1423,7 +1434,7 @@ class ProactiveMessenger:
                     try:
                         rid = str(chosen.metadata.get("ritual_id") or "")
                         if rid and hasattr(target_agent, "memory") and hasattr(target_agent.memory, "couple_culture"):
-                            target_agent.memory.couple_culture.mark_ritual_triggered(rid, now=cur)
+                            target_agent.memory.couple_culture.mark_ritual_triggered(rid, now=user_now)
                     except Exception:
                         pass
                 elif chosen.source == "co_experience":
@@ -1431,7 +1442,7 @@ class ProactiveMessenger:
                         from ..core.co_experience import CoExperienceStore
                         coid = str(chosen.metadata.get("co_id") or "")
                         if coid:
-                            CoExperienceStore().mark_check_in_sent(coid, now=cur)
+                            CoExperienceStore().mark_check_in_sent(coid, now=bot_now)
                     except Exception:
                         pass
                 elif chosen.source == "photo_throwback":
@@ -1439,7 +1450,7 @@ class ProactiveMessenger:
                         from ..core.image_gen.photo_album import PhotoAlbum
                         pid = str(chosen.metadata.get("photo_id") or chosen.metadata.get("photo_path") or "")
                         if pid:
-                            PhotoAlbum().mark_throwback_sent(pid, now=cur)
+                            PhotoAlbum().mark_throwback_sent(pid, now=bot_now)
                     except Exception:
                         pass
                 elif chosen.source == "thought_of_you":
@@ -1447,7 +1458,7 @@ class ProactiveMessenger:
                         from ..core.thought_of_you import ThoughtOfYouStore
                         ikey = str(chosen.metadata.get("interest_key") or "")
                         if ikey:
-                            ThoughtOfYouStore().mark_surfaced(ikey, now=cur)
+                            ThoughtOfYouStore().mark_surfaced(ikey, now=bot_now)
                     except Exception:
                         pass
         finally:
@@ -1466,9 +1477,11 @@ class ProactiveMessenger:
         channel: str = "telegram",
         prompt_override: str | None = None,
         candidate: ProactiveCandidate | None = None,
+        bot_now: datetime | None = None,
     ) -> bool:
         if not self._can_deliver(channel):
             return False
+        b_now = bot_now or now
         session_id = self._chat_session_id(chat_id, channel=channel)
         agent = self._sm.get_or_create(session_id)
         # Built after the agent exists so it can read the affect graph for a
@@ -1560,7 +1573,7 @@ class ProactiveMessenger:
 
         # Optionally attach a selfie — gated by config probability and Seedream key.
         if candidate is None or candidate.source != "photo_throwback":
-            await self._maybe_send_selfie(chat_id, channel=channel, now=now)
+            await self._maybe_send_selfie(chat_id, channel=channel, now=b_now, user_now=now)
         return True
 
     async def _maybe_send_wish(
@@ -1576,8 +1589,9 @@ class ProactiveMessenger:
         except ImportError:
             return False
 
+        user_now, bot_now = timectx.resolve_user_and_bot_now(now)
         wl = WishlistManager()
-        due = wl.due_now(now)
+        due = wl.due_now(bot_now)
         if not due:
             return False
         wish, score = due[0]
@@ -1588,7 +1602,7 @@ class ProactiveMessenger:
         avail = "free"
         try:
             from ..core import life_sim as _life_sim
-            avail = str(_life_sim.get_current_activity(now).get("availability") or "free")
+            avail = str(_life_sim.get_current_activity(bot_now).get("availability") or "free")
         except Exception:
             avail = "free"
 
@@ -1601,7 +1615,7 @@ class ProactiveMessenger:
         focus_quiet = False
         try:
             from ..core.co_experience import CoExperienceStore
-            focus_quiet = CoExperienceStore().is_quiet_focus_active(session_id, now=now)
+            focus_quiet = CoExperienceStore().is_quiet_focus_active(session_id, now=bot_now)
         except Exception:
             focus_quiet = False
 
@@ -1618,7 +1632,7 @@ class ProactiveMessenger:
         allowed, reason = evaluate_hard_gates(
             cand,
             session_id=session_id,
-            now=now,
+            now=user_now,
             quiet_range=self._quiet_range(),
             max_daily=self._max_daily(),
             stage=stage,
@@ -1635,7 +1649,7 @@ class ProactiveMessenger:
 
         logger.info("[Proactive:%s] Wish '%s' due (score=%.3f)", channel, wish.text[:40], score)
 
-        prompt = _build_wish_prompt(wish.text, now)
+        prompt = _build_wish_prompt(wish.text, user_now)
         loop = asyncio.get_running_loop()
         try:
             async with self._sm.acquire(session_id):
@@ -1656,7 +1670,7 @@ class ProactiveMessenger:
             if not sent:
                 return False
             count = self._increment_count(channel)
-            _pstate.record_sent(session_id, now=now)
+            _pstate.record_sent(session_id, now=user_now)
             wl.mark_surfaced(wish.id)
             logger.info(
                 "[Proactive:%s] Surfaced wish #%d to %s (id=%s)",
@@ -1673,16 +1687,20 @@ class ProactiveMessenger:
         *,
         channel: str = "telegram",
         now: datetime | None = None,
+        user_now: datetime | None = None,
     ) -> None:
         """Roll the dice on attaching a selfie after a proactive message."""
         if not self._can_deliver(channel):
             return
-        cur = now or timectx.now_in_bot_tz()
-        if self._in_quiet_hours(cur.hour):
+        if user_now is not None and now is not None:
+            u_now, b_now = user_now, now
+        else:
+            u_now, b_now = timectx.resolve_user_and_bot_now(now)
+        if self._in_quiet_hours(u_now.hour):
             return
         try:
             from ..core import life_sim as _life_sim
-            avail = str(_life_sim.get_current_activity(cur).get("availability") or "free").lower()
+            avail = str(_life_sim.get_current_activity(b_now).get("availability") or "free").lower()
             if avail in ("sleeping", "busy", "commuting"):
                 return
         except Exception:
@@ -1690,7 +1708,7 @@ class ProactiveMessenger:
         try:
             from ..core.co_experience import CoExperienceStore
             sid = self._chat_session_id(chat_id, channel=channel)
-            if CoExperienceStore().is_quiet_focus_active(sid, now=cur):
+            if CoExperienceStore().is_quiet_focus_active(sid, now=b_now):
                 return
         except Exception:
             pass
@@ -1707,7 +1725,7 @@ class ProactiveMessenger:
 
         loop = asyncio.get_running_loop()
         try:
-            result = await loop.run_in_executor(None, lambda: take_selfie(now=cur))
+            result = await loop.run_in_executor(None, lambda: take_selfie(now=b_now))
             if channel == "line":
                 if self._line_bot is not None:
                     cap = result.caption() or ""
@@ -1760,7 +1778,7 @@ class ProactiveMessenger:
         lo, hi = self._prob_range()
         q_start, q_end = self._quiet_range()
         counts: dict[str, int] = {}
-        if self._today == timectx.now_in_bot_tz().date():
+        if self._today == timectx.now_in_user_tz().date():
             counts = dict(self._today_counts)
             tg_count = self._channel_count("telegram")
             if tg_count > 0:

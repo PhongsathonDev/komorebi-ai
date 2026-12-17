@@ -508,48 +508,7 @@ def country_to_culture(country: str) -> str:
 # so the agent's "local time" reflects the city the companion lives in (not
 # the user's clock, not the worker container's UTC).
 
-# Country → default IANA tz when no specific city is matched.
-_COUNTRY_DEFAULT_TZ: dict[str, str] = {
-    "CN": "Asia/Shanghai",
-    "TW": "Asia/Taipei",
-    "HK": "Asia/Hong_Kong",
-    "MO": "Asia/Macau",
-    "JP": "Asia/Tokyo",
-    "KR": "Asia/Seoul",
-    "SG": "Asia/Singapore",
-    "MY": "Asia/Kuala_Lumpur",
-    "TH": "Asia/Bangkok",
-    "VN": "Asia/Ho_Chi_Minh",
-    "ID": "Asia/Jakarta",
-    "PH": "Asia/Manila",
-    "IN": "Asia/Kolkata",
-    "PK": "Asia/Karachi",
-    "BD": "Asia/Dhaka",
-    "US": "America/New_York",      # eastern default; overridden by city below
-    "CA": "America/Toronto",
-    "GB": "Europe/London",
-    "IE": "Europe/Dublin",
-    "AU": "Australia/Sydney",
-    "NZ": "Pacific/Auckland",
-    "DE": "Europe/Berlin",
-    "FR": "Europe/Paris",
-    "ES": "Europe/Madrid",
-    "IT": "Europe/Rome",
-    "NL": "Europe/Amsterdam",
-    "SE": "Europe/Stockholm",
-    "CH": "Europe/Zurich",
-    "PL": "Europe/Warsaw",
-    "PT": "Europe/Lisbon",
-    "AE": "Asia/Dubai",
-    "SA": "Asia/Riyadh",
-    "IL": "Asia/Jerusalem",
-    "TR": "Europe/Istanbul",
-    "BR": "America/Sao_Paulo",
-    "MX": "America/Mexico_City",
-    "AR": "America/Argentina/Buenos_Aires",
-    "ZA": "Africa/Johannesburg",
-    "NG": "Africa/Lagos",
-}
+from .core.timectx import COUNTRY_DEFAULT_TZ as _COUNTRY_DEFAULT_TZ
 
 _TZ_PATTERN = re.compile(r"^[A-Z][A-Za-z_]+/[A-Za-z_]+(/[A-Za-z_]+)?$")
 
@@ -949,6 +908,20 @@ def _companion_wizard(cfg: dict) -> dict:
     choices["companionRegion"] = region
     if region:
         print(f"  → {_c(region, _GREEN)}")
+
+    default_sync = existing.get("syncClockWithUser", True)
+    if isinstance(default_sync, str):
+        default_sync = default_sync.strip().lower() not in ("0", "false", "no", "off")
+    sync_hint = "Y/n" if default_sync else "y/N"
+    sync_ans = input(
+        f"\n  Sync companion's daily clock with your local timezone? [{sync_hint}]: "
+    ).strip().lower()
+    if sync_ans in ("n", "no", "false", "0"):
+        choices["syncClockWithUser"] = False
+    elif sync_ans in ("y", "yes", "true", "1"):
+        choices["syncClockWithUser"] = True
+    else:
+        choices["syncClockWithUser"] = bool(default_sync)
 
     # ── Personality (core dimensions) ────────────────────────────────────
     print()
@@ -3423,6 +3396,7 @@ def _save_config(cfg: dict, config_path: str | None) -> Path:
     cfg.setdefault("agent", {"autoCompactThreshold": 0, "verbose": True})
     companion_cfg = cfg.get("companion")
     if isinstance(companion_cfg, dict):
+        companion_cfg.setdefault("syncClockWithUser", True)
         lang_val = str(companion_cfg.get("userLanguage") or "").strip()
         if lang_val:
             cfg["agent"]["language"] = lang_val
@@ -3433,20 +3407,29 @@ def _save_config(cfg: dict, config_path: str | None) -> Path:
         )
         if culture_src:
             cfg["agent"].setdefault("culture", country_to_culture(str(culture_src)))
-        if companion_cfg.get("companionCountry"):
+
+        user_country = str(companion_cfg.get("userCountry") or "").strip().upper()
+        resolved_user_tz = str(companion_cfg.get("userTimezone") or "").strip()
+        if not resolved_user_tz and user_country in _COUNTRY_DEFAULT_TZ:
+            resolved_user_tz = _COUNTRY_DEFAULT_TZ[user_country]
+        if not resolved_user_tz and lang_val.lower().startswith("th"):
+            resolved_user_tz = "Asia/Bangkok"
+        if not resolved_user_tz and user_country:
+            resolved_user_tz = companion_to_timezone(user_country, "")
+        if resolved_user_tz:
+            cfg.setdefault("user", {}).setdefault("timezone", resolved_user_tz)
+
+        sync_clock = companion_cfg.get("syncClockWithUser", True)
+        if isinstance(sync_clock, str):
+            sync_clock = sync_clock.strip().lower() not in ("0", "false", "no", "off")
+        if sync_clock and resolved_user_tz:
+            cfg.setdefault("persona", {}).setdefault("timezone", resolved_user_tz)
+        elif companion_cfg.get("companionCountry"):
             cfg.setdefault("persona", {}).setdefault(
                 "timezone",
                 companion_to_timezone(
                     str(companion_cfg.get("companionCountry", "")),
                     str(companion_cfg.get("companionRegion") or ""),
-                ),
-            )
-        if companion_cfg.get("userTimezone") or companion_cfg.get("userCountry"):
-            cfg.setdefault("user", {}).setdefault(
-                "timezone",
-                str(
-                    companion_cfg.get("userTimezone")
-                    or companion_to_timezone(str(companion_cfg.get("userCountry", "")), "")
                 ),
             )
         cfg.setdefault("relationship", {})

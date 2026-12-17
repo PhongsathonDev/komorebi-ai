@@ -49,11 +49,14 @@ def _parse_iso(ts_str: str) -> datetime | None:
         return None
 
 
-def _to_naive_bot_dt(now: datetime | None = None) -> datetime:
-    dt = now or timectx.now_in_bot_tz()
+def _to_naive_user_dt(now: datetime | None = None) -> datetime:
+    dt = now or timectx.now_in_user_tz()
     if dt.tzinfo is not None:
         return dt.replace(tzinfo=None)
     return dt
+
+
+_to_naive_bot_dt = _to_naive_user_dt
 
 
 class UserPresenceStore:

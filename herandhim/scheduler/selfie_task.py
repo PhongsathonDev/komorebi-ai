@@ -130,8 +130,8 @@ class SelfieScheduler:
     async def _fire(self, now: datetime | None = None) -> None:
         if not config.get_bool("selfie", "enabled", default=True):
             return
-        cur = now or timectx.now_in_bot_tz()
-        if self._daily_cap_reached(now=cur):
+        user_now, bot_now = timectx.resolve_user_and_bot_now(now)
+        if self._daily_cap_reached(now=bot_now):
             logger.info("[SelfieScheduler] daily cap reached, skipping")
             return
 
@@ -161,7 +161,7 @@ class SelfieScheduler:
         avail = "free"
         try:
             from ..core import life_sim as _life_sim
-            avail = str(_life_sim.get_current_activity(cur).get("availability") or "free")
+            avail = str(_life_sim.get_current_activity(bot_now).get("availability") or "free")
         except Exception:
             avail = "free"
 
@@ -176,11 +176,11 @@ class SelfieScheduler:
             focus_quiet = False
             try:
                 from ..core.co_experience import CoExperienceStore
-                focus_quiet = CoExperienceStore().is_quiet_focus_active(session_id, now=cur)
+                focus_quiet = CoExperienceStore().is_quiet_focus_active(session_id, now=bot_now)
             except Exception:
                 focus_quiet = False
             cand = ProactiveCandidate(
-                id=f"selfie:{cur.strftime('%H:%M')}",
+                id=f"selfie:{bot_now.strftime('%H:%M')}",
                 source="scheduled_selfie",
                 topic="scheduled selfie",
                 prompt_hint="daily selfie",
@@ -190,7 +190,7 @@ class SelfieScheduler:
             ok, reason = evaluate_hard_gates(
                 cand,
                 session_id=session_id,
-                now=cur,
+                now=user_now,
                 quiet_range=quiet_range,
                 max_daily=max_daily,
                 companion_availability=avail,
@@ -219,7 +219,7 @@ class SelfieScheduler:
         try:
             result = await loop.run_in_executor(
                 None,
-                lambda: take_selfie(model=model, now=cur),
+                lambda: take_selfie(model=model, now=bot_now),
             )
         except Exception as exc:
             logger.exception("[SelfieScheduler] generation failed: %s", exc)
@@ -230,7 +230,7 @@ class SelfieScheduler:
             try:
                 await self._tg.send_photo(tg_chat_id, result.path, caption=result.caption())
                 sent_any = True
-                _pstate.record_sent(tg_sid, now=cur)
+                _pstate.record_sent(tg_sid, now=user_now)
                 logger.info(
                     "[SelfieScheduler] sent selfie #%d to Telegram chat %d (%s)",
                     self._sent_today + 1, tg_chat_id, result.path,
@@ -244,7 +244,7 @@ class SelfieScheduler:
                 ok = await self._line.send_photo(line_user_id, result.path, caption=cap)
                 if ok:
                     sent_any = True
-                    _pstate.record_sent(line_sid, now=cur)
+                    _pstate.record_sent(line_sid, now=user_now)
                     logger.info(
                         "[SelfieScheduler] sent selfie #%d to LINE user %s (%s)",
                         self._sent_today + 1, line_user_id, result.path,

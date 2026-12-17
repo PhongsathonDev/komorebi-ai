@@ -1132,6 +1132,14 @@
               <div class="space-y-3 pt-2 border-t border-white/[.05]">
                 <label class="flex items-center justify-between gap-4 py-1">
                   <div>
+                    <div class="text-sm text-gray-200">Sync companion clock with your timezone</div>
+                    <div class="text-xs text-gray-500">Keep their country &amp; culture (e.g. Japan), while matching your local clock for waking up, meals, and sleep.</div>
+                  </div>
+                  <span class="toggle-switch"><input id="cfg-companion-syncClockWithUser" type="checkbox" onchange="markSettingsDirty()"><span class="toggle-track"><span class="toggle-thumb"></span></span></span>
+                </label>
+
+                <label class="flex items-center justify-between gap-4 py-1">
+                  <div>
                     <div class="text-sm text-gray-200">Remember &amp; bring up your wishes</div>
                     <div class="text-xs text-gray-500">Notes things you say you want to do and casually follows up later.</div>
                   </div>
@@ -2692,6 +2700,8 @@ const WIZARD_STEPS = [
       { key: 'companionCountry',    kind: 'choice', label: 'Where do they live?' },
       { key: 'companionRegion',     kind: 'region', label: 'City / region (optional)',
         placeholder: 'Leave blank to pick one randomly' },
+      { key: 'syncClockWithUser',   kind: 'toggle', label: 'Sync daily clock with your local time',
+        description: 'Keep their country & culture (e.g. Japan), while sharing your local clock so you wake up, eat, and sleep together.' },
     ],
   },
   {
@@ -2938,6 +2948,7 @@ async function openSetupWizard(existingChoices = null) {
   _wizardChoices = existingChoices ? { ...existingChoices } : {};
   _wizardChoices.relationshipStartMode = _wizardChoices.relationshipStartMode || 'just_met';
   _wizardChoices.relationshipPacing = _wizardChoices.relationshipPacing || 'balanced';
+  if (_wizardChoices.syncClockWithUser === undefined) _wizardChoices.syncClockWithUser = true;
   _origChoices = existingChoices ? { ...existingChoices } : null;
   _wizardStep = 0;
   // The close button is only shown for users who already completed onboarding
@@ -3031,6 +3042,24 @@ function renderField(field) {
         ${cities.length === 0
           ? '<p class="text-[.7rem] text-gray-500 mt-1.5">Pick a country above to see suggested cities.</p>'
           : ''}
+      </div>`;
+  }
+
+  if (field.kind === 'toggle') {
+    const checked = _wizardChoices[field.key] !== false;
+    return `
+      <div class="mb-6">
+        <label class="flex items-center justify-between gap-4 px-4 py-3 rounded-lg border border-surface-700/60 bg-surface-900/40 cursor-pointer">
+          <div>
+            <div class="text-sm text-white font-medium">${field.label}</div>
+            ${field.description ? `<div class="text-xs text-gray-400 mt-1">${field.description}</div>` : ''}
+          </div>
+          <span class="toggle-switch shrink-0">
+            <input id="wiz-${field.key}" type="checkbox" ${checked ? 'checked' : ''}
+              onchange="_wizardChoices['${field.key}'] = this.checked" />
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          </span>
+        </label>
       </div>`;
   }
 
@@ -3238,6 +3267,7 @@ const QUICKSTART_DEFAULTS = {
   archetype: 'playful', dynamic: 'romance', tone: 'casual',
   proactivity: 'attentive', stress: 'listen', deepTalk: 'everyday',
   relationshipStartMode: 'just_met', relationshipPacing: 'balanced',
+  syncClockWithUser: true,
   userGender: 'other', userAge: '26-35', companionAge: '26-35',
 };
 
@@ -4418,6 +4448,7 @@ function renderSettingsForm() {
 
   // Agent & Safety & Isolation
   setVal('cfg-agent-language', _cfgGet(c, 'agent', 'language') || 'en');
+  setChk('cfg-companion-syncClockWithUser', _cfgGet(c, 'companion', 'syncClockWithUser') !== false);
   setVal('cfg-tools-runCommand', String(_cfgGet(c, 'tools', 'runCommand') ?? 'auto'));
   setVal('cfg-agent-maxParallelSkills', _cfgGet(c, 'agent', 'maxParallelSkills') ?? 5);
   setVal('cfg-agent-autoCompactThreshold', _cfgGet(c, 'agent', 'autoCompactThreshold') ?? 0);
@@ -4608,6 +4639,9 @@ async function saveAppSettings() {
       bucketListEnabled: document.getElementById('cfg-agent-bucketListEnabled').checked,
       idleOnlyCompaction: document.getElementById('cfg-agent-idleOnlyCompaction')?.checked !== false,
       verbose: document.getElementById('cfg-agent-verbose').checked,
+    },
+    companion: {
+      syncClockWithUser: document.getElementById('cfg-companion-syncClockWithUser')?.checked !== false,
     },
     tools: { runCommand: runCmdVal },
     safety: { classifier: document.getElementById('cfg-safety-classifier').checked },

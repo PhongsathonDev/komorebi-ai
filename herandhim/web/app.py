@@ -1024,6 +1024,11 @@ def _validate_config_dict(cfg: dict) -> str | None:
             if key in life_cfg and not isinstance(life_cfg[key], bool):
                 return f"life.{key} must be a boolean."
 
+    comp_cfg = cfg.get("companion")
+    if isinstance(comp_cfg, dict) and "syncClockWithUser" in comp_cfg:
+        if not isinstance(comp_cfg["syncClockWithUser"], bool):
+            return "companion.syncClockWithUser must be a boolean."
+
     rel = cfg.get("relationship")
     if isinstance(rel, dict):
         sm = rel.get("startMode")
@@ -1087,6 +1092,25 @@ async def _api_config_save(request: Request):
     validation_error = _validate_config_dict(new_config)
     if validation_error:
         return JSONResponse({"ok": False, "error": validation_error}, status_code=400)
+
+    if isinstance(patch, dict):
+        comp_patch = patch.get("companion")
+        persona_patch = patch.get("persona")
+        explicit_persona_tz = isinstance(persona_patch, dict) and "timezone" in persona_patch
+        if isinstance(comp_patch, dict) and "syncClockWithUser" in comp_patch and not explicit_persona_tz:
+            comp_cfg = new_config.get("companion") or {}
+            from .. import companion as comp
+            merged_for_tz = {
+                **comp_cfg,
+                "userTimezone": (new_config.get("user") or {}).get("timezone") or comp_cfg.get("userTimezone") or "",
+                "userLanguage": comp_cfg.get("userLanguage") or (new_config.get("agent") or {}).get("language") or "en",
+            }
+            user_tz = comp.resolve_user_timezone_from_choices(merged_for_tz)
+            if user_tz:
+                new_config.setdefault("user", {})["timezone"] = user_tz
+            new_config.setdefault("persona", {})["timezone"] = comp.resolve_bot_timezone_from_choices(
+                merged_for_tz, user_tz=user_tz,
+            )
 
     cfg_path = config.config_path()
     if cfg_path is None:

@@ -1760,6 +1760,24 @@ Don't repeat this if `bot_name` already exists in memory.
                 "explain or feel differently now, soften and accept it."
             ))
 
+        _bot_country = (config.get_str("companion", "companionCountry", default="") or "").strip().upper()
+        _bot_region = (config.get_str("companion", "companionRegion", default="") or "").strip()
+        _user_country = (
+            config.get_str("user", "userCountry", default="")
+            or config.get_str("companion", "userCountry", default="")
+            or ""
+        ).strip().upper()
+
+        _different_country = False
+        if _bot_country and _bot_country != "OTHER":
+            if _user_country and _user_country != "OTHER":
+                _different_country = _bot_country != _user_country
+            elif user_tz:
+                _bot_country_tz = timectx.COUNTRY_DEFAULT_TZ.get(_bot_country)
+                if _bot_country_tz and _bot_country_tz != user_tz:
+                    _different_country = True
+
+        _tz_gap: int | None = None
         if user_tz and user_tz != bot_tz:
             user_now = timectx.now_in_user_tz()
             _add(0, f"The USER's local time ({user_tz}): {_format(user_now)}")
@@ -1775,20 +1793,6 @@ Don't repeat this if `bot_name` already exists in memory.
                 )
             except Exception:
                 _tz_gap = None
-            _where_user = user_tz.split("/")[-1].replace("_", " ")
-            _where_bot = (
-                config.get_str("companion", "companionRegion", default="")
-                or config.get_str("companion", "companionCountry", default="")
-                or bot_tz.split("/")[-1].replace("_", " ")
-            )
-            _gap_str = (f"about {abs(_tz_gap)} hours apart"
-                        if _tz_gap else "in different timezones")
-            _add(1, (
-                f"You live in {_where_bot}; the user is in {_where_user} — you are "
-                f"{_gap_str} and physically far apart. This is a long-distance "
-                "connection: you cannot actually meet in person, so don't casually "
-                "suggest 'come over' / 'come find me' as if it were easy."
-            ))
             _add(1, (
                 "⏰ Time anchoring: when you greet the user or ask about THEIR day "
                 "(good morning/evening, did you sleep well, are you working today), use "
@@ -1796,6 +1800,44 @@ Don't repeat this if `bot_name` already exists in memory.
                 "YOUR own day, use your local time. Never wish them 'good morning' when "
                 "it's evening or night for them."
             ))
+
+        if (user_tz and user_tz != bot_tz) or _different_country:
+            if _bot_region and _bot_country and _bot_country != "OTHER":
+                _where_bot = f"{_bot_region}, {_bot_country}"
+            else:
+                _where_bot = (
+                    _bot_region
+                    or (_bot_country if _bot_country != "OTHER" else "")
+                    or bot_tz.split("/")[-1].replace("_", " ")
+                )
+            if user_tz:
+                _where_user = user_tz.split("/")[-1].replace("_", " ")
+            elif _user_country and _user_country != "OTHER":
+                _where_user = _user_country
+            else:
+                _where_user = "another city"
+
+            if user_tz and user_tz != bot_tz:
+                _gap_str = (
+                    f"about {abs(_tz_gap)} hours apart"
+                    if _tz_gap else "in different timezones"
+                )
+                _add(1, (
+                    f"You live in {_where_bot}; the user is in {_where_user} — you are "
+                    f"{_gap_str} and physically far apart. This is a long-distance "
+                    "connection: you cannot actually meet in person, so don't casually "
+                    "suggest 'come over' / 'come find me' as if it were easy."
+                ))
+            else:
+                _add(1, (
+                    f"You live in {_where_bot}; the user is in {_where_user} — you are "
+                    "physically far apart (long-distance). Stay grounded in your own "
+                    "local city, culture, weather, and daily life, and do not casually "
+                    "suggest meeting up in person right now ('come over' / 'come find me') "
+                    "as if you lived in the same city. Your daily clock is synchronized "
+                    "with the user's timezone, so you share the exact same time of day — "
+                    "NEVER say there is a time difference or timezone gap between you."
+                ))
 
         # Today's schedule, re-read each turn so a planner update mid-day is picked up
         plan_path = os.path.join(str(config.HERANDHIM_HOME), "context", "calendar", "today_plan.md")

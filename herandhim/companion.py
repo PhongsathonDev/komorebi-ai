@@ -93,7 +93,7 @@ TRAITS_MAX = _MAX_TRAITS
 # Fields that are validated against OPTIONS, plus the free-text ones.
 _CHOICE_FIELDS = set(OPTIONS.keys())
 _TEXT_FIELDS = {"userName", "companionName", "companionRegion"}
-ALL_FIELDS = _CHOICE_FIELDS | _TEXT_FIELDS | {"traits", "backstory", "userTimezone"}
+ALL_FIELDS = _CHOICE_FIELDS | _TEXT_FIELDS | {"traits", "backstory", "userTimezone", "syncClockWithUser"}
 
 # Fields that may be missing on legacy configs — fall back to a sensible
 # default rather than 400-ing existing users when they re-open the wizard.
@@ -191,6 +191,18 @@ def validate(choices: dict[str, Any]) -> dict[str, Any]:
     if utz and "/" in utz and len(utz) <= 64:
         cleaned["userTimezone"] = utz
 
+    # Sync companion's daily clock with the user's timezone by default (9.2)
+    # while preserving companionCountry / companionRegion / culture.
+    raw_sync = choices.get("syncClockWithUser")
+    if raw_sync is None:
+        cleaned["syncClockWithUser"] = True
+    elif isinstance(raw_sync, bool):
+        cleaned["syncClockWithUser"] = raw_sync
+    elif isinstance(raw_sync, str):
+        cleaned["syncClockWithUser"] = raw_sync.strip().lower() not in ("0", "false", "no", "off")
+    else:
+        cleaned["syncClockWithUser"] = bool(raw_sync)
+
     # Companion region — free text, optional.  If blank, pick a default city
     # from the chosen country.  Stored on the cleaned dict so the persona/
     # profile generators don't have to re-randomize each run.
@@ -212,6 +224,36 @@ def load_choices() -> dict | None:
     """Return the saved companion choices, or None if setup hasn't run."""
     cfg = config.load()
     return cfg.get("companion") if cfg else None
+
+
+def resolve_user_timezone_from_choices(choices: dict[str, Any]) -> str:
+    """Resolve the user's IANA timezone from companion wizard choices."""
+    from .core.timectx import COUNTRY_DEFAULT_TZ
+
+    utz = str(choices.get("userTimezone") or "").strip()
+    if utz:
+        return utz
+    uc = str(choices.get("userCountry") or "").strip().upper()
+    if uc in COUNTRY_DEFAULT_TZ:
+        return COUNTRY_DEFAULT_TZ[uc]
+    lang = str(choices.get("userLanguage") or "").strip().lower()
+    if lang.startswith("th"):
+        return "Asia/Bangkok"
+    return companion_to_timezone(uc, "")
+
+
+def resolve_bot_timezone_from_choices(choices: dict[str, Any], user_tz: str | None = None) -> str:
+    """Resolve persona.timezone, honoring ``syncClockWithUser`` without altering country/culture."""
+    sync = choices.get("syncClockWithUser", True)
+    if isinstance(sync, str):
+        sync = sync.strip().lower() not in ("0", "false", "no", "off")
+    resolved_user = user_tz or resolve_user_timezone_from_choices(choices)
+    if sync and resolved_user:
+        return resolved_user
+    return companion_to_timezone(
+        str(choices.get("companionCountry") or ""),
+        str(choices.get("companionRegion") or ""),
+    )
 
 
 def apply_choices(choices: dict[str, Any]) -> dict[str, Any]:
@@ -238,25 +280,16 @@ def apply_choices(choices: dict[str, Any]) -> dict[str, Any]:
     cfg["agent"]["language"] = cleaned.get("userLanguage") or "en"
     cfg.setdefault("isolation", {"perGroup": False})
 
-    # Companion's home timezone — drives agent's "current local time" in the
-    # system prompt.  Without this the agent inherits the user's tz or UTC,
-    # which gives "it's 8pm here in Austin" while it's actually 6am in Austin.
-    cfg.setdefault("persona", {})["timezone"] = companion_to_timezone(
-        cleaned.get("companionCountry", ""),
-        cleaned.get("companionRegion") or "",
-    )
+    # User's local timezone — used by quiet hours and (when syncClockWithUser
+    # is True, the default) synchronized to the companion's daily clock.
+    user_tz = resolve_user_timezone_from_choices(cleaned)
+    cfg.setdefault("user", {})["timezone"] = user_tz
 
-    # User's local timezone — used by the proactive throttle's quiet-hours
-    # gate ("don't bug me when I'm asleep"), which should follow the real
-    # human's sleep schedule, not the persona's.  Wizard only collects
-    # ``userCountry`` (no user region), so we resolve via the same helper
-    # but with an empty region — falling through to the country-default
-    # tz, which is good enough until we add a user-city field.
-    # Prefer the browser-captured IANA timezone (real human's clock); fall back
-    # to the country default only when we don't have it.
-    cfg.setdefault("user", {})["timezone"] = (
-        cleaned.get("userTimezone")
-        or companion_to_timezone(cleaned.get("userCountry", ""), "")
+    # Companion's active clock timezone — synced to user_tz when
+    # syncClockWithUser is True, or resolved from companionCountry/Region when
+    # False. companionCountry / companionRegion / agent.culture stay untouched.
+    cfg.setdefault("persona", {})["timezone"] = resolve_bot_timezone_from_choices(
+        cleaned, user_tz=user_tz,
     )
 
     _persist_config(cfg)

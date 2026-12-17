@@ -324,6 +324,11 @@ def busy_mode_enabled() -> bool:
     return get_bool("life", "busyMode", env="HERANDHIM_BUSY_MODE", default=True)
 
 
+def sync_clock_with_user() -> bool:
+    """Whether the companion's daily clock syncs to the user's timezone (default True)."""
+    return get_bool("companion", "syncClockWithUser", env="HERANDHIM_SYNC_CLOCK_WITH_USER", default=True)
+
+
 def human_imperfection_enabled() -> bool:
     """Whether occasional human typo+correction bubbles are enabled."""
     return get_bool("life", "humanImperfection", env="HERANDHIM_HUMAN_IMPERFECTION", default=True)
