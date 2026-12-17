@@ -108,11 +108,12 @@ Rules:
   symptom/health discomfort, craving, or upcoming small event worth checking back on later (e.g. dentist
   tomorrow, back pain/headache, craving mango sticky rice, presentation later today):
   {"kind": "appointment"|"health"|"craving"|"event", "label": "short label", "check_in_hours": 1-168, "note": "brief context"}.
-- couple_culture: {} on normal turns. Populate ONLY when a genuine inside joke, mutual nickname, or recurring
-  couple ritual emerges or is explicitly agreed on this turn:
+- couple_culture: {} on normal turns. Populate ONLY when a genuine inside joke, mutual nickname,
+  a new shortened/pet nickname used for the user or companion, or a recurring couple ritual emerges
+  or is used on this turn:
   {"inside_joke": {"phrase": "short memorable phrase", "context": "why it's funny"},
    "user_nickname": "pet name user wants or emerged",
-   "companion_nickname": "pet name for companion",
+   "companion_nickname": "new shortened name, diminutive, or pet nickname the user just called the companion (e.g. calling 'Inoue Shiori' 'โอริ' or 'Ori'; leave empty if they used her normal full/first name)",
    "ritual": {"name": "short ritual name", "days_of_week": ["fri"], "hour": 21, "prompt_hint": "how to bring it up"}}.
 - today_state_claims: list of short strings (max 5 items, each <= 80 chars) ONLY for
   concrete daily routines or self-state claims the ASSISTANT just stated about themselves
@@ -464,6 +465,8 @@ class TurnSidecar:
         provider: Any,
         user_input: str,
         assistant_reply: str,
+        *,
+        companion_name: str = "",
     ) -> TurnSidecarResult | None:
         """Run the unified post-turn sidecar on *provider*.
 
@@ -472,11 +475,12 @@ class TurnSidecar:
         """
         if provider is None or not user_input:
             return None
+        name_line = f"Companion name: {companion_name.strip()[:60]}\n" if companion_name and companion_name.strip() else ""
         messages = [
             {"role": "system", "content": cls.SYSTEM_PROMPT},
             {
                 "role": "user",
-                "content": f"User: {user_input[:1500]}\nAssistant: {(assistant_reply or '')[:800]}",
+                "content": f"{name_line}User: {user_input[:1500]}\nAssistant: {(assistant_reply or '')[:800]}",
             },
         ]
         try:

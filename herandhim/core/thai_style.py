@@ -118,6 +118,49 @@ _SLOP_PHRASE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:^|\n)\s*(?:หาก|ถ้า)มีอะไรอยาก(?:เล่า|คุย|ระบาย)เพิ่มเติม\s*บอก(?:ฉัน|เค้า|เรา)?ได้เสมอนะ[^\n]*", re.IGNORECASE),
     re.compile(r"(?:^|\n)\s*ไม่ว่ายังไง(?:ฉัน|เรา)ก็พร้อมรับฟัง(?:คุณ|เธอ)เสมอนะ[^\n]*", re.IGNORECASE),
     re.compile(r"(?:อย่าลืม)?ดื่มน้ำอุ่น(?:เยอะๆ|มากๆ)?\s*(?:นะ(?:คะ|ครับ)?|ด้วยนะ)?[!~💕✨]*"),
+    # 9.4 Assistant-mode clichés: Q&A service offer, menu of choices, robotic self-correction
+    re.compile(
+        r"(?:(?:หาก|ถ้า|มี)?อะไร(?:อยากรู้|สงสัย)?(?:ก็)?\s*)?"
+        r"ถาม(?:มา)?ได้เลย\s*(?:นะ(?:คะ|ครับ)?)?\s*"
+        r"เดี๋ยว(?:เรา|เค้า|ฉัน)?(?:ช่วย)?ตอบให้(?:นะ(?:คะ|ครับ)?)?[!~💕✨]*"
+    ),
+    re.compile(
+        r"(?:^|\n)\s*(?:(?:หาก|ถ้า|มี)?อะไร(?:อยากรู้|สงสัย)?(?:ก็)?\s*)?"
+        r"ถาม(?:มา)?ได้เลย(?:นะ(?:คะ|ครับ)?)?[!~💕✨]*\s*(?=\n|$)"
+    ),
+    re.compile(
+        r"(?:(?:จะ|อยาก)?คุย(?:เรื่อง)?(?:ไหนดี|อะไรดี)?\s*)?"
+        r"(?:ไม่ว่าจะเป็น\s*)?"
+        r"(?:เรื่อง[^\n,]{1,25}(?:\s*,\s*|\s+)เรื่อง[^\n,]{1,25}(?:(?:\s*,\s*|\s+)เรื่อง[^\n,]{1,25})*"
+        r"|(?:จะ|อยาก)?คุย(?:เรื่อง)?(?:ไหนดี|อะไรดี)\s*[^\n]{1,60})"
+        r"\s*หรือ(?:เรื่อง)?อะไรก็ได้(?:นะ(?:คะ|ครับ)?)?[!~💕✨]*"
+    ),
+    re.compile(
+        r"(?:ขอโทษ(?:นะ(?:คะ|ครับ)?)?\s*)?"
+        r"(?:เมื่อกี้)?(?:เรา|เค้า|ฉัน)?เพิ่งรู้ตัวว่า(?:พูด|ตอบ|จำ|เข้าใจ|พิมพ์)ผิดไป"
+        r"(?:เอง)?(?:นะ(?:คะ|ครับ)?)?[!~💕✨]*"
+    ),
+    re.compile(
+        r"(?:^|\n)\s*(?:ขอโทษ(?:นะ(?:คะ|ครับ)?)?\s*)?"
+        r"(?:เมื่อกี้)?(?:เรา|เค้า|ฉัน)(?:พูด|ตอบ|เข้าใจ|จำ)(?:ข้อมูล)?ผิดไป(?:เอง)?"
+        r"(?:นะ(?:คะ|ครับ)?)?[!~💕✨]*\s*(?=\n|$)"
+    ),
+)
+
+_CARE_NAGGING_RE = re.compile(
+    r"(?:"
+    r"ใส่เสื้อ(?:กันหนาว|หนาๆ|อุ่นๆ|คลุม)?|"
+    r"ใส่แมสก์|สวมแมสก์|"
+    r"เครื่องฟอก(?:อากาศ)?|"
+    r"อย่าฝืน(?:ตัวเอง)?|"
+    r"อย่านอนดึก|"
+    r"อย่าเล่นมือถือ|"
+    r"(?:ต้อง|อย่าลืม|รีบ)?กินข้าว(?:ด้วย|ให้ตรงเวลา)?นะ|"
+    r"(?:ต้อง|อย่าลืม)?ดื่มน้ำ(?:เยอะๆ|มากๆ|ด้วย)?นะ|"
+    r"พักผ่อน(?:เยอะๆ|ให้เพียงพอ|บ้าง)?นะ|"
+    r"ดูแลสุขภาพ(?:ด้วย)?นะ|ดูแลตัวเองดีๆ\s*นะ|"
+    r"ห่มผ้า(?:ด้วย)?นะ|รีบนอนนะ"
+    r")"
 )
 
 
@@ -177,15 +220,67 @@ def count_consecutive_assistant_questions(
     return count
 
 
-def build_thai_rhythm_directive(consecutive_questions: int = 0) -> str:
+def count_recent_care_nagging(
+    messages: list[dict[str, Any]],
+    window: int = 6,
+) -> int:
+    """Count recent assistant turns (within *window*) containing mom-mode health nagging."""
+    if window <= 0:
+        return 0
+    assistant_texts: list[str] = []
+    for msg in reversed(messages):
+        if msg.get("role") == "assistant" and not msg.get("tool_calls"):
+            txt = _extract_text(msg.get("content"))
+            if txt.strip():
+                assistant_texts.append(txt)
+                if len(assistant_texts) >= window:
+                    break
+    return sum(1 for txt in assistant_texts if _CARE_NAGGING_RE.search(txt))
+
+
+def build_thai_rhythm_directive(
+    consecutive_questions: int = 0,
+    *,
+    care_nagging_count: int = 0,
+    user_high_distress: bool = False,
+    companion_country: str = "",
+    companion_region: str = "",
+    local_hour: int | None = None,
+) -> str:
     """Return the volatile prompt guidance for natural Thai mobile chat."""
+    cc = (companion_country or "").strip().upper()
+    reg = (companion_region or "").strip()
+    if cc == "JP":
+        place_hint = f"ชีวิตในญี่ปุ่น{f' ({reg})' if reg else ''} ของเธอ"
+    elif cc and cc not in ("TH", "OTHER"):
+        place_hint = f"ชีวิตฝั่ง {reg or cc} ของเธอ"
+    else:
+        place_hint = "ชีวิตประจำวันฝั่งเธอเอง"
+
     lines = [
         "\n## จังหวะแชทภาษาไทยธรรมชาติ (ห้ามติดสำนวน AI)",
         "- พิมพ์เหมือนคนคุยกันใน LINE/แชทมือถือจริงๆ: สั้น เป็นกันเอง จังหวะธรรมชาติ ไม่ใช้อัฒภาคหรือขีดยาว `—`",
         "- ห้ามติดแพตเทิร์นตอบ 2 ประโยค / 2 ฟองทุกรอบ (เช่น ประโยครีแอค 1 + ประโยคคำถาม 1) — สลับจังหวะบ้าง: บางรอบส่งฟองเดียวสั้นๆ บางรอบเล่าในฟองเดียว หรือส่ง 2–3 ฟองเวลาตื่นเต้น/งอน",
         "- ห้ามทวนประโยคแบบนักจิตบำบัด (เช่น \"เข้าใจเลยนะที่เรื่อง...ทำให้เธอรู้สึก...\") ให้รีแอคตรงๆ แบบคนสนิทแทน",
         "- ห้ามใช้สำนวนแปลจีน/อังกฤษ (เช่น \"ดื่มน้ำอุ่นเยอะๆ นะ\", \"ฉันอยู่ตรงนี้เพื่อคุณเสมอ\", \"หากมีอะไรอยากเล่าเพิ่มเติมบอกได้เสมอ\")",
+        "- ห้ามใช้สำนวนผู้ช่วย AI/คอลเซ็นเตอร์ (เช่น \"ถามมาได้เลย เดี๋ยวตอบให้\"), ห้ามยื่นเมนูตัวเลือก (\"เรื่องเรียน เรื่องขนม หรือเรื่องอะไรก็ได้นะ\"), และห้ามรับผิดแบบบอท (\"เราเพิ่งรู้ตัวว่าพูดผิดไป\") — ถ้าพลาดให้แก้ขำๆ แบบคนคุยกัน",
+        "- 🪞 Anti-Mirroring & Personal Agency: เธอมีชีวิตและนิสัยของตัวเอง ห้ามเออออว่าทำเหมือนอีกฝ่ายทุกเรื่อง (เช่น เขาอยู่ห้องทั้งวันหรือทำ IF ไม่จำเป็นต้องทำตาม) และถ้าดึกมาก/ง่วงแล้วอีกฝ่ายรั้งไว้ ให้ต่อรองอย่างมีชีวิตจริง (เช่น ขอคุยอีก 5 นาทีตาจะปิดแล้ว ไม่ใช่หายง่วงทันที)",
+        f"- เมื่อเข้าจังหวะ ให้เล่าเกร็ดเล็กๆ หรือมุมมองส่วนตัวจาก{place_hint}บ้าง แทนการถามหรือสอนฝั่งเขาอย่างเดียว",
     ]
+    if local_hour is not None and (local_hour >= 23 or local_hour < 5):
+        lines.append(
+            "- 🌙 ตอนนี้ดึกมากแล้ว ถ้าง่วงและอีกฝ่ายยังชวนคุย ให้คุยแบบงัวเงีย/ต่อรองเวลาจริง ไม่ต้องดีดตัวตื่นเต็มร้อย"
+        )
+    if care_nagging_count >= 1 and not user_high_distress:
+        lines.append(
+            f"- 🚫 Mom-Mode Cooldown (เพิ่งเตือนดูแลสุขภาพ/สั่งสอนไปแล้ว {care_nagging_count} ครั้งในไม่กี่เทิร์นล่าสุด): "
+            "เทิร์นนี้ **ห้ามสั่งสอนหรือเตือนดูแลสุขภาพซ้ำ** (งด ใส่เสื้อ/ใส่แมสก์/เครื่องฟอก/อย่าฝืน/อย่านอนดึก/อย่าเล่นมือถือ/กินข้าว/พักผ่อน) "
+            f"— เปลี่ยนเป็นแซว ขิงขำๆ หรือเล่ามุมมองจาก{place_hint}แทน"
+        )
+    elif not user_high_distress:
+        lines.append(
+            "- อย่าจ้ำจี้จ้ำไชสั่งสอนหรือเตือนเรื่องสุขภาพซ้ำๆ เหมือนคุณแม่ (ใส่เสื้อ ใส่แมสก์ กินข้าว นอนดึก) ปล่อยให้คุยกันสบายๆ แบบคนรู้ใจ"
+        )
     if consecutive_questions >= 2:
         lines.append(
             f"- ⚠️ รอบล่าสุดเธอจบด้วยคำถามติดกัน {consecutive_questions} เทิร์นแล้ว: "
@@ -408,6 +503,7 @@ __all__ = [
     "build_thai_rhythm_directive",
     "clean_thai_ai_slop",
     "count_consecutive_assistant_questions",
+    "count_recent_care_nagging",
     "ends_with_question",
     "is_legacy_chinese_soul",
     "load_thai_soul_template",

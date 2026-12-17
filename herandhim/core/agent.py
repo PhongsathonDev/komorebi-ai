@@ -344,6 +344,7 @@ class Agent:
         self._pending_attunement_ids: list[str] = []
         self._pending_celebrated_arc_ids: list[str] = []
         self._pending_joke_ids: list[str] = []
+        self._pending_comp_nickname: str = ""
         self.idle_only_compaction: bool = config.get_bool(
             "agent", "idleOnlyCompaction", default=True,
         )
@@ -568,6 +569,7 @@ class Agent:
         self._pending_attunement_ids = []
         self._pending_celebrated_arc_ids = []
         self._pending_joke_ids = []
+        self._pending_comp_nickname = ""
 
     def _init_system_prompt(self) -> None:
         """
@@ -1687,6 +1689,7 @@ Don't repeat this if `bot_name` already exists in memory.
         _candidate_arc_ids: list[str] = []
         _candidate_joke_idx: int | None = None
         _candidate_joke_ids: list[str] = []
+        _candidate_comp_nick: str = ""
 
         def _add(prio: int, text: str) -> int | None:
             if text and text.strip():
@@ -2159,6 +2162,7 @@ Don't repeat this if `bot_name` already exists in memory.
                     if _cc_dir:
                         _candidate_joke_idx = _add(2, _cc_dir)
                         _candidate_joke_ids = _cc_joke_ids
+                        _candidate_comp_nick = self.memory.couple_culture.pending_companion_nickname_reaction()
                 if not crisis_active:
                     from .co_experience import CoExperienceStore
                     _co_dir = CoExperienceStore().format_for_volatile(
@@ -2269,15 +2273,27 @@ Don't repeat this if `bot_name` already exists in memory.
 
         _add(0, "\nTake the current time and your daily schedule into account when replying.")
 
-        # Thai anti-AI-slop & natural turn rhythm (3.6)
+        # Thai anti-AI-slop & natural turn rhythm (3.6 + 9.4)
         if _is_th and (self.soul_instruction or self.persona_instruction):
             try:
                 from .thai_style import (
                     build_thai_rhythm_directive,
                     count_consecutive_assistant_questions,
+                    count_recent_care_nagging,
                 )
                 q_streak = count_consecutive_assistant_questions(self.messages)
-                _add(1, build_thai_rhythm_directive(q_streak))
+                nag_count = count_recent_care_nagging(self.messages)
+                _distress_active = bool(
+                    getattr(self, "_last_user_high_distress", False) or _distress_regex_hit
+                )
+                _add(1, build_thai_rhythm_directive(
+                    q_streak,
+                    care_nagging_count=nag_count,
+                    user_high_distress=_distress_active,
+                    companion_country=_bot_country,
+                    companion_region=_bot_region,
+                    local_hour=bot_now.hour,
+                ))
             except Exception:
                 pass
 
@@ -2299,6 +2315,7 @@ Don't repeat this if `bot_name` already exists in memory.
             self._pending_celebrated_arc_ids = _candidate_arc_ids
         if _candidate_joke_idx is not None and _candidate_joke_idx in kept_indices:
             self._pending_joke_ids = _candidate_joke_ids
+            self._pending_comp_nickname = _candidate_comp_nick
         return packed
 
     # ── Compaction ────────────────────────────────────────────────────────────
@@ -2452,8 +2469,14 @@ Don't repeat this if `bot_name` already exists in memory.
     def _do_affect_analysis_locked(self, user_input: str, response: str) -> None:
         from .turn_sidecar import TurnSidecar
 
+        comp_name = config.get_str("companion", "companionName", default="")
         try:
-            parsed = TurnSidecar.analyze(self.provider, user_input, response)
+            parsed = TurnSidecar.analyze(
+                self.provider,
+                user_input,
+                response,
+                companion_name=comp_name,
+            )
         except Exception:
             logger.debug("Turn sidecar failed (non-fatal)", exc_info=True)
             return
@@ -2723,6 +2746,7 @@ Don't repeat this if `bot_name` already exists in memory.
                     self.memory.couple_culture.apply_sidecar(
                         parsed,
                         stage=self.memory.relationship.get_stage(),
+                        companion_name=config.get_str("companion", "companionName", default=""),
                     )
                 except Exception:
                     pass
@@ -2772,6 +2796,7 @@ Don't repeat this if `bot_name` already exists in memory.
         self._pending_attunement_ids = []
         self._pending_celebrated_arc_ids = []
         self._pending_joke_ids = []
+        self._pending_comp_nickname = ""
         self._absence_hours = 0.0
         self._session_start_ts = time.time()
         self._init_system_prompt()
@@ -2979,6 +3004,13 @@ Don't repeat this if `bot_name` already exists in memory.
             except Exception:
                 pass
             self._pending_joke_ids = []
+
+        if getattr(self, "_pending_comp_nickname", "") and hasattr(self, "memory") and hasattr(self.memory, "couple_culture"):
+            try:
+                self.memory.couple_culture.acknowledge_companion_nickname_reaction(self._pending_comp_nickname)
+            except Exception:
+                pass
+            self._pending_comp_nickname = ""
 
         self._update_affect(user_input, response_text)
         self._maybe_clear_history_after_turn()

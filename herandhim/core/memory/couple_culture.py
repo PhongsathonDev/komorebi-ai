@@ -308,6 +308,7 @@ class CoupleCultureStore:
             "nicknames": {
                 "current_user": "",
                 "current_companion": "",
+                "pending_companion_reaction": "",
                 "user_history": [],
                 "companion_history": [],
             },
@@ -331,6 +332,7 @@ class CoupleCultureStore:
                 base["nicknames"] = {
                     "current_user": str(n.get("current_user") or "").strip(),
                     "current_companion": str(n.get("current_companion") or "").strip(),
+                    "pending_companion_reaction": str(n.get("pending_companion_reaction") or "").strip(),
                     "user_history": list(n.get("user_history") or []),
                     "companion_history": list(n.get("companion_history") or []),
                 }
@@ -479,6 +481,8 @@ class CoupleCultureStore:
             if prev.lower() == clean.lower():
                 return prev
             nicks[cur_field] = clean
+            if role == "companion":
+                nicks["pending_companion_reaction"] = clean
             history = list(nicks.get(hist_field) or [])
             history.append({
                 "name": clean,
@@ -494,6 +498,31 @@ class CoupleCultureStore:
         with self._lock:
             data = self._load_unlocked()
             return dict(data["nicknames"])
+
+    def pending_companion_nickname_reaction(self) -> str:
+        """Return newly detected companion nickname awaiting its first-time reaction."""
+        with self._lock:
+            data = self._load_unlocked()
+            nicks = data["nicknames"]
+            pending = str(nicks.get("pending_companion_reaction") or "").strip()
+            current = str(nicks.get("current_companion") or "").strip()
+            if pending and current and pending.lower() == current.lower():
+                return pending
+            return ""
+
+    def acknowledge_companion_nickname_reaction(self, nickname: str | None = None) -> bool:
+        """Clear pending first-time reaction once the companion has responded."""
+        with self._lock:
+            data = self._load_unlocked()
+            nicks = data["nicknames"]
+            pending = str(nicks.get("pending_companion_reaction") or "").strip()
+            if not pending:
+                return False
+            if nickname and pending.lower() != nickname.strip().lower():
+                return False
+            nicks["pending_companion_reaction"] = ""
+            self._save_unlocked(data)
+            return True
 
     # ── Couple Rituals ───────────────────────────────────────────────────────
 
@@ -603,6 +632,7 @@ class CoupleCultureStore:
         *,
         stage: str = "getting_close",
         now: datetime | None = None,
+        companion_name: str = "",
     ) -> dict[str, Any]:
         """Ingest ``parsed.couple_culture`` from TurnSidecar without extra LLM calls."""
         cc = getattr(parsed, "couple_culture", None)
@@ -621,7 +651,8 @@ class CoupleCultureStore:
         if u_nick:
             summary["user_nickname"] = self.set_nickname("user", u_nick, stage=stage, now=now)
         c_nick = str(cc.get("companion_nickname") or "").strip()
-        if c_nick:
+        canon_name = (companion_name or "").strip()
+        if c_nick and (not canon_name or c_nick.lower() != canon_name.lower()):
             summary["companion_nickname"] = self.set_nickname("companion", c_nick, stage=stage, now=now)
         rit = cc.get("ritual")
         if isinstance(rit, dict) and str(rit.get("name") or "").strip() and str(rit.get("prompt_hint") or "").strip():
@@ -665,10 +696,24 @@ class CoupleCultureStore:
             else:
                 lines.append(f"- Affectionate nickname for them: \"{user_nick}\" (use naturally, don't force every turn)")
         if comp_nick and (_stage_rank(stage) >= 1 or comp_nick):
+            pending_comp = str(nicks.get("pending_companion_reaction") or "").strip()
+            is_first_time = bool(pending_comp and pending_comp.lower() == comp_nick.lower())
             if is_thai:
-                lines.append(f"- ชื่อเล่นที่เขาเรียกเธอ: \"{comp_nick}\"")
+                if is_first_time:
+                    lines.append(
+                        f"- ชื่อเล่นที่เขาเรียกเธอ: \"{comp_nick}\" "
+                        f"(✨ เขาเพิ่งเรียกเธอว่า \"{comp_nick}\" เป็นครั้งแรก! ให้รีแอคเขินๆ หรือแซวขำๆ กับชื่อเล่นนี้อย่างเป็นธรรมชาติ แทนการเมินเฉย)"
+                    )
+                else:
+                    lines.append(f"- ชื่อเล่นที่เขาเรียกเธอ: \"{comp_nick}\"")
             else:
-                lines.append(f"- Nickname they call you: \"{comp_nick}\"")
+                if is_first_time:
+                    lines.append(
+                        f"- Nickname they call you: \"{comp_nick}\" "
+                        f"(✨ They just called you \"{comp_nick}\" for the first time — react naturally with playful teasing or a shy smile instead of ignoring it!)"
+                    )
+                else:
+                    lines.append(f"- Nickname they call you: \"{comp_nick}\"")
 
         surfaced_ids: list[str] = []
         if picked_jokes and _stage_rank(stage) >= 1:
