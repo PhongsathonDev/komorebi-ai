@@ -75,7 +75,7 @@
     3. ใน `herandhim/core/turn_sidecar.py` & `couple_culture.py` (`8.2`): ให้ Sidecar ตรวจจับเมื่อผู้ใช้เรียกแฟนด้วยชื่อเล่นย่อหรือฉายาใหม่ (เช่น เรียก `"โอริ"` จาก `"Inoue Shiori"`) บันทึกลง `couple_culture` (nicknames) และสะกิดใน volatile directive ครั้งแรกให้แฟนรีแอคเขิน/แซวชื่อเล่นนั้นอย่างเป็นธรรมชาติแทนการเมินเฉย
     4. เขียน Unit Tests ทดสอบ Mom-Mode Cooldown, ตัวกรองสำนวนผู้ช่วย, และการจับชื่อเล่นใหม่เข้า `couple_culture` แล้วรัน `pytest` ยืนยัน
 
-- [ ] **9.5 จังหวะเวลาตอบ การยุบฟอง อีโมจิ และสติกเกอร์บน LINE ให้เหมือนคนพิมพ์จริง (ซ่อม `3.5`, `6.1`)**
+- [x] **9.5 จังหวะเวลาตอบ การยุบฟอง อีโมจิ และสติกเกอร์บน LINE ให้เหมือนคนพิมพ์จริง (ซ่อม `3.5`, `6.1`)**
   * **ไฟล์ที่เกี่ยวข้อง:** `herandhim/core/humanize.py`, `herandhim/channels/line_bot.py`, `tests/test_line_bot.py`
   * **สิ่งที่ต้องทำ:**
     1. **Code-Level Bubble Rhythm Variation (`humanize.py` + `line_bot.py`):**

@@ -29,11 +29,37 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
+import threading
+import time
+from collections import deque
+from typing import Any, Sequence
 
 logger = logging.getLogger(__name__)
 
 
 # ── Reply pacing ──────────────────────────────────────────────────────────
+
+_COLD_PING_GAP_SECONDS = 900.0
+_ACTIVE_RALLY_GAP_SECONDS = 180.0
+_BUSY_AVAILABILITIES = frozenset({"light_busy", "busy", "commuting", "sleeping"})
+
+
+def is_cold_or_busy_pacing(
+    *,
+    availability: str = "free",
+    gap_seconds: float | None = None,
+    skip_long_pause: bool = False,
+) -> bool:
+    """Return True when LINE pacing should use the slower pickup/busy cadence (12–22s)."""
+    if skip_long_pause:
+        return False
+    avail = (availability or "free").strip().lower()
+    if avail in _BUSY_AVAILABILITIES:
+        return True
+    if gap_seconds is not None and float(gap_seconds) > _COLD_PING_GAP_SECONDS:
+        return True
+    return False
 
 
 def reply_delay(
@@ -41,25 +67,61 @@ def reply_delay(
     *,
     pace_multiplier: float = 1.0,
     availability: str = "free",
+    gap_seconds: float | None = None,
+    context_aware: bool = False,
+    skip_long_pause: bool = False,
+    rng: random.Random | None = None,
 ) -> float:
-    """A short, human-feeling pause before sending — scales with length +
-    jitter, physiological pace_multiplier, availability state, and sleep hours,
-    hard-capped so live chat never feels hung."""
+    """A human-feeling pause before sending.
+
+    When ``context_aware=True`` (used by LINE), differentiates:
+      - Crisis/High Distress (``skip_long_pause=True``): short responsive 1–4s
+      - Cold Ping (>15m gap) or Busy/Commuting/Sleeping/Light Busy: 12–22s
+      - Active Rally (<=3m gap and free) / fresh free chat: 2–7s
+    """
+    r = rng or random
     n = len(text or "")
     mult = max(0.6, min(2.0, float(pace_multiplier or 1.0)))
-    base = (0.7 + min(n, 360) * 0.011) * mult  # ~0.7s + up to ~4s before mult
-    delay = base * random.uniform(0.6, 1.5)
     avail = (availability or "free").strip().lower()
+
+    if context_aware:
+        length_factor = min(n, 240) / 240.0
+        if skip_long_pause:
+            delay = (1.5 + length_factor * 1.5) * r.uniform(0.8, 1.1)
+            return max(1.0, min(delay, 4.0))
+        if is_cold_or_busy_pacing(
+            availability=avail,
+            gap_seconds=gap_seconds,
+            skip_long_pause=False,
+        ):
+            if avail == "sleeping":
+                delay = 15.0 + length_factor * 4.0 + r.uniform(0.0, 3.0)
+            elif avail in ("busy", "commuting"):
+                delay = 13.5 + length_factor * 4.0 + r.uniform(0.0, 3.5)
+            else:
+                delay = 12.0 + length_factor * 4.5 + r.uniform(0.0, 4.5)
+            return max(12.0, min(delay, 22.0))
+        if gap_seconds is not None and float(gap_seconds) <= _ACTIVE_RALLY_GAP_SECONDS:
+            delay = (2.0 + length_factor * 2.8) * mult * r.uniform(0.8, 1.15)
+            return max(2.0, min(delay, 7.0))
+        if gap_seconds is not None and float(gap_seconds) > _ACTIVE_RALLY_GAP_SECONDS:
+            delay = (5.0 + length_factor * 3.0) * mult * r.uniform(0.85, 1.15)
+            return max(4.5, min(delay, 10.5))
+        delay = (2.5 + length_factor * 2.5) * mult * r.uniform(0.8, 1.15)
+        return max(2.0, min(delay, 7.0))
+
+    base = (0.7 + min(n, 360) * 0.011) * mult  # ~0.7s + up to ~4s before mult
+    delay = base * r.uniform(0.6, 1.5)
     if avail in ("busy", "commuting"):
-        delay += random.uniform(1.5, 3.0)
+        delay += r.uniform(1.5, 3.0)
     elif avail == "sleeping":
-        delay += random.uniform(2.5, 4.5)
+        delay += r.uniform(2.5, 4.5)
     elif avail == "light_busy":
-        delay += random.uniform(0.4, 1.2)
+        delay += r.uniform(0.4, 1.2)
     try:
         from . import timectx
         if 1 <= timectx.now_in_bot_tz().hour < 7:
-            delay += random.uniform(2.0, 5.0)  # groggy / slow at her night
+            delay += r.uniform(2.0, 5.0)  # groggy / slow at her night
     except Exception:
         pass
     return min(delay, 11.0)
@@ -311,6 +373,210 @@ _LINE_STICKER_MAP: dict[str, list[tuple[str, str]]] = {
 }
 
 
+# ── Delivery cadence: bubble rhythm, Thai trailing emoji, sticker cooldown ──
+
+_EMOJI_UNIT = (
+    r"(?:"
+    r"[\U0001F1E0-\U0001FAFF]"
+    r"[\U0001F3FB-\U0001F3FF\uFE0E\uFE0F]*"
+    r"|"
+    r"[\u2600-\u27BF]\uFE0F?"
+    r")"
+)
+_TRAILING_EMOJI_RE = re.compile(
+    rf"\s*(?:{_EMOJI_UNIT}(?:\u200D{_EMOJI_UNIT})*)+\s*$"
+)
+_STRONG_EMOJI_EMOTIONS = frozenset({"shy", "hurt", "annoyed"})
+_STRONG_EMOJI_TEXT_RE = re.compile(
+    r"(?:"
+    r"เขิน|งื้อ|อ๊าย|หน้าแดง|ไม่เอาอะ|บ้าจริง|"
+    r"งอน|ชิ[ๆ!]*|เชอะ|ไม่คุยด้วย|ใจร้าย|"
+    r"5555+|ฮ่าๆ|ขำไม่ไหว|ขำหนัก|ก๊าก|ตลกมาก|"
+    r"ฝันดี|ราตรีสวัสดิ์|good\s*night|goodnight|ไปนอน(?:ก่อน)?นะ|ง่วงไม่ไหว|"
+    r"[🙈🤭😳🫣😤😒🙄😠💢😂🤣💤🌙]"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def ends_with_emoji(text: str) -> bool:
+    """Return True if *text* ends with a trailing emoji cluster."""
+    s = (text or "").rstrip()
+    if not s:
+        return False
+    return bool(_TRAILING_EMOJI_RE.search(s))
+
+
+def strip_trailing_emoji(text: str) -> str:
+    """Drop trailing emoji cluster(s) unless doing so would leave an empty string."""
+    raw = (text or "").rstrip()
+    if not raw:
+        return ""
+    stripped = _TRAILING_EMOJI_RE.sub("", raw).rstrip()
+    return stripped if stripped else raw
+
+
+def has_strong_emoji_emotion(text: str, *, emotion: str = "") -> bool:
+    """Return True when the bubble/reply carries clear emotion (shy, sulk, big laugh, goodnight)."""
+    emo = (emotion or "").strip().lower()
+    if emo in _STRONG_EMOJI_EMOTIONS:
+        return True
+    return bool(_STRONG_EMOJI_TEXT_RE.search(text or ""))
+
+
+def vary_bubble_rhythm(
+    parts: list[str],
+    recent_bubble_counts: Sequence[int] | None,
+    *,
+    max_collapse_chars: int = 90,
+) -> list[str]:
+    """Break 2-bubble monotony by collapsing short multi-bubble replies to 1 bubble
+    when the previous 2 turns each sent 2+ bubbles."""
+    cleaned = [p.strip() for p in (parts or []) if p and p.strip()]
+    if len(cleaned) <= 1:
+        return cleaned
+    recent = list(recent_bubble_counts or [])
+    if len(recent) >= 2 and recent[-1] >= 2 and recent[-2] >= 2:
+        if any("```" in p for p in cleaned):
+            return cleaned
+        joined = " ".join(cleaned)
+        if len(joined) <= max_collapse_chars:
+            return [joined]
+    return cleaned
+
+
+def regulate_thai_trailing_emoji(
+    parts: list[str],
+    recent_emoji_endings: Sequence[bool] | None,
+    *,
+    emotion: str = "",
+    is_thai: bool = True,
+) -> list[str]:
+    """Drop casual trailing emojis after 2 consecutive emoji-ending turns, preserving
+    clear emotional moments (shy, sulking, laughing hard, goodnight)."""
+    cleaned = [p.strip() for p in (parts or []) if p and p.strip()]
+    if not is_thai or not cleaned:
+        return cleaned
+    recent = list(recent_emoji_endings or [])
+    if len(recent) < 2 or not (recent[-1] and recent[-2]):
+        return cleaned
+
+    emo = (emotion or "").strip().lower()
+    out: list[str] = []
+    for p in cleaned:
+        if ends_with_emoji(p) and not has_strong_emoji_emotion(p, emotion=emo):
+            out.append(strip_trailing_emoji(p))
+        else:
+            out.append(p)
+    return out
+
+
+class DeliveryCadenceTracker:
+    """Thread-safe per-session tracker for bubble counts, emoji cadence, and sticker cooldown."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sessions: dict[str, dict[str, Any]] = {}
+
+    def _get_or_init_unlocked(self, session_id: str) -> dict[str, Any]:
+        st = self._sessions.get(session_id)
+        if st is None:
+            st = {
+                "bubble_counts": deque(maxlen=3),
+                "emoji_endings": deque(maxlen=3),
+                "turn_index": 0,
+                "last_sticker_turn": None,
+                "last_sticker_ts": None,
+            }
+            self._sessions[session_id] = st
+        return st
+
+    def begin_turn(self, session_id: str) -> int:
+        with self._lock:
+            st = self._get_or_init_unlocked(session_id)
+            st["turn_index"] += 1
+            return int(st["turn_index"])
+
+    def recent_bubble_counts(self, session_id: str) -> list[int]:
+        with self._lock:
+            st = self._sessions.get(session_id)
+            return list(st["bubble_counts"]) if st else []
+
+    def recent_emoji_endings(self, session_id: str) -> list[bool]:
+        with self._lock:
+            st = self._sessions.get(session_id)
+            return list(st["emoji_endings"]) if st else []
+
+    def record_turn_delivery(
+        self,
+        session_id: str,
+        *,
+        bubble_count: int,
+        ended_with_emoji: bool,
+    ) -> None:
+        with self._lock:
+            st = self._get_or_init_unlocked(session_id)
+            st["bubble_counts"].append(max(0, int(bubble_count)))
+            st["emoji_endings"].append(bool(ended_with_emoji))
+
+    def can_send_sticker(
+        self,
+        session_id: str,
+        *,
+        turn_index: int | None = None,
+        now: float | None = None,
+        user_sent_sticker: bool = False,
+        cooldown_turns: int = 4,
+        cooldown_seconds: float = 600.0,
+    ) -> tuple[bool, int]:
+        with self._lock:
+            st = self._get_or_init_unlocked(session_id)
+            if turn_index is None:
+                st["turn_index"] += 1
+                cur_turn = int(st["turn_index"])
+            else:
+                cur_turn = int(turn_index)
+                if cur_turn > st["turn_index"]:
+                    st["turn_index"] = cur_turn
+            if user_sent_sticker:
+                return True, cur_turn
+            last_turn = st["last_sticker_turn"]
+            last_ts = st["last_sticker_ts"]
+            now_val = time.time() if now is None else float(now)
+            if last_turn is not None and (cur_turn - last_turn) < cooldown_turns:
+                return False, cur_turn
+            if last_ts is not None and (now_val - last_ts) < cooldown_seconds:
+                return False, cur_turn
+            return True, cur_turn
+
+    def record_sticker_sent(
+        self,
+        session_id: str,
+        *,
+        turn_index: int,
+        now: float | None = None,
+    ) -> None:
+        with self._lock:
+            st = self._get_or_init_unlocked(session_id)
+            st["last_sticker_turn"] = int(turn_index)
+            st["last_sticker_ts"] = time.time() if now is None else float(now)
+
+    def reset(self, session_id: str | None = None) -> None:
+        with self._lock:
+            if session_id is None:
+                self._sessions.clear()
+            else:
+                self._sessions.pop(session_id, None)
+
+
+_DEFAULT_CADENCE_TRACKER = DeliveryCadenceTracker()
+
+
+def reset_delivery_cadence(session_id: str | None = None) -> None:
+    """Reset the shared delivery cadence tracker (for session resets or tests)."""
+    _DEFAULT_CADENCE_TRACKER.reset(session_id)
+
+
 def pick_line_sticker(
     text: str,
     *,
@@ -318,10 +584,33 @@ def pick_line_sticker(
     probability: float = 0.12,
     enabled: bool = True,
     rng: random.Random | None = None,
+    session_id: str = "",
+    user_sent_sticker: bool = False,
+    now: float | None = None,
+    cooldown_turns: int = 4,
+    cooldown_seconds: float = 600.0,
+    turn_index: int | None = None,
+    tracker: DeliveryCadenceTracker | None = None,
 ) -> dict[str, str] | None:
-    """Occasionally pick an expressive LINE sticker matching the reply's mood."""
+    """Occasionally pick an expressive LINE sticker matching the reply's mood,
+    enforcing a per-session cooldown (default: >=4 turns and >=10 min, unless the user
+    just sent a sticker)."""
     if not enabled or probability <= 0:
         return None
+    active_tracker = tracker or _DEFAULT_CADENCE_TRACKER
+    resolved_turn: int | None = turn_index
+    if session_id:
+        allowed, resolved_turn = active_tracker.can_send_sticker(
+            session_id,
+            turn_index=turn_index,
+            now=now,
+            user_sent_sticker=user_sent_sticker,
+            cooldown_turns=cooldown_turns,
+            cooldown_seconds=cooldown_seconds,
+        )
+        if not allowed:
+            return None
+
     r = rng or random
     if r.random() >= probability:
         return None
@@ -346,10 +635,15 @@ def pick_line_sticker(
 
     choices = _LINE_STICKER_MAP.get(bucket) or _LINE_STICKER_MAP["happy"]
     pkg_id, stk_id = r.choice(choices)
+    if session_id and resolved_turn is not None:
+        active_tracker.record_sticker_sent(session_id, turn_index=resolved_turn, now=now)
     return {"type": "sticker", "packageId": pkg_id, "stickerId": stk_id}
 
 
-__all__ = ["reply_delay", "split_burst", "send_burst", "pick_reaction",
-           "maybe_react", "humanize_gap", "open_thread",
+__all__ = ["reply_delay", "is_cold_or_busy_pacing", "split_burst", "send_burst",
+           "pick_reaction", "maybe_react", "humanize_gap", "open_thread",
            "estimate_typing_seconds", "line_loading_seconds", "balance_line_bubbles",
-           "maybe_add_typo_correction", "pick_line_sticker"]
+           "maybe_add_typo_correction", "pick_line_sticker",
+           "ends_with_emoji", "strip_trailing_emoji", "has_strong_emoji_emotion",
+           "vary_bubble_rhythm", "regulate_thai_trailing_emoji",
+           "DeliveryCadenceTracker", "reset_delivery_cadence"]

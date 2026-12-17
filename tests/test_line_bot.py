@@ -848,6 +848,406 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(quota.status()["used"], 1)
         await client.aclose()
 
+    async def test_phase95_bubble_rhythm_collapses_after_two_multi_bubble_turns(self) -> None:
+        from herandhim.core.humanize import vary_bubble_rhythm
+
+        # Unit checks on vary_bubble_rhythm
+        self.assertEqual(vary_bubble_rhythm(["สั้น", "อีกฟอง"], [2]), ["สั้น", "อีกฟอง"])
+        self.assertEqual(vary_bubble_rhythm(["โอเคเลย", "เดี๋ยวไปนะ"], [1, 2, 2]), ["โอเคเลย เดี๋ยวไปนะ"])
+        long_a = "วันนี้ไปเดินเล่นแถวชิบูย่ามาคนเยอะมากเลยกว่าจะกลับถึงห้องก็มืดแล้ว"
+        long_b = "เดี๋ยวอาบน้ำเสร็จแล้วมาคุยต่อนะ"
+        self.assertEqual(vary_bubble_rhythm([long_a, long_b], [2, 2]), [long_a, long_b])
+
+        # End-to-end LineBot across 4 turns
+        sent_batches: list[list[str]] = []
+
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if url.endswith("/message/reply"):
+                body = json.loads(request.content.decode("utf-8"))
+                sent_batches.append([m["text"] for m in body["messages"] if m.get("type") == "text"])
+            return httpx.Response(200, json={})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+        bot = LineBot(
+            session_manager=self.sm,
+            channel_secret="sec",
+            channel_access_token="tok",
+            http_client=client,
+        )
+        agent = self.sm.get_or_create("line:Urhythm")
+        replies = [
+            "ฟองหนึ่ง\n\nฟองสอง",
+            "ฟองสาม\n\nฟองสี่",
+            "โอเคเลย\n\nเดี๋ยวไปนะ",  # short (<=90 chars) after 2x 2-bubble turns -> collapse to 1
+            "เออใช่\n\nลืมบอกเลย",     # after collapsed 1-bubble turn -> stays 2
+        ]
+
+        with (
+            patch("herandhim.channels.line_bot.reply_delay", return_value=0.0),
+            patch("herandhim.channels.line_bot.pick_line_sticker", return_value=None),
+        ):
+            for idx, rtext in enumerate(replies, start=1):
+                agent.reply_text = rtext
+                await bot.handle_webhook_payload({
+                    "events": [{
+                        "type": "message",
+                        "replyToken": f"rt-{idx}",
+                        "source": {"type": "user", "userId": "Urhythm"},
+                        "message": {"id": f"m-{idx}", "type": "text", "text": f"ทัก {idx}"},
+                    }]
+                })
+
+        self.assertEqual([len(b) for b in sent_batches], [2, 2, 1, 2])
+        self.assertEqual(sent_batches[2], ["โอเคเลย เดี๋ยวไปนะ"])
+        await client.aclose()
+
+    async def test_phase95_sticker_session_cooldown_and_user_sticker_override(self) -> None:
+        import random
+        from herandhim.core.humanize import DeliveryCadenceTracker, pick_line_sticker
+
+        tracker = DeliveryCadenceTracker()
+        rng = random.Random(7)
+
+        # Turn 1: eligible
+        s1 = pick_line_sticker("คิดถึงนะ", probability=1.0, session_id="s-stk", now=1000.0, rng=rng, tracker=tracker)
+        self.assertIsNotNone(s1)
+
+        # Turns 2..4: blocked by turn gap (<4) even if time advances
+        self.assertIsNone(pick_line_sticker("คิดถึงนะ", probability=1.0, session_id="s-stk", now=1010.0, rng=rng, tracker=tracker))
+        self.assertIsNone(pick_line_sticker("คิดถึงนะ", probability=1.0, session_id="s-stk", now=1700.0, rng=rng, tracker=tracker))
+        self.assertIsNone(pick_line_sticker("คิดถึงนะ", probability=1.0, session_id="s-stk", now=1710.0, rng=rng, tracker=tracker))
+
+        # Turn 5 with < 600s elapsed since turn 1 (e.g. 1200.0 - 1000.0 = 200s): still blocked by 10-min cooldown
+        self.assertIsNone(pick_line_sticker("คิดถึงนะ", probability=1.0, session_id="s-stk", now=1200.0, rng=rng, tracker=tracker))
+
+        # Turn 6 with >= 4 turns AND >= 600s elapsed: allowed again
+        s_ok = pick_line_sticker("คิดถึงนะ", probability=1.0, session_id="s-stk", now=1650.0, rng=rng, tracker=tracker)
+        self.assertIsNotNone(s_ok)
+
+        # Immediately on Turn 7, user sends a sticker -> bypasses cooldown
+        s_reply = pick_line_sticker(
+            "คิดถึงเหมือนกัน",
+            probability=1.0,
+            session_id="s-stk",
+            user_sent_sticker=True,
+            now=1660.0,
+            rng=rng,
+            tracker=tracker,
+        )
+        self.assertIsNotNone(s_reply)
+
+        # End-to-end LineBot: 2 consecutive text turns don't spam stickers, user sticker event bypasses cooldown
+        sent_messages: list[list[dict]] = []
+
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if url.endswith("/message/reply"):
+                sent_messages.append(json.loads(request.content.decode("utf-8"))["messages"])
+            return httpx.Response(200, json={})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+        bot = LineBot(
+            session_manager=self.sm,
+            channel_secret="sec",
+            channel_access_token="tok",
+            http_client=client,
+        )
+        agent = self.sm.get_or_create("line:Ustkcd")
+        agent.reply_text = "คิดถึงนะ"
+
+        import herandhim.core.humanize as humanize_mod
+        orig_pick = humanize_mod.pick_line_sticker
+
+        def _always_pick(*args, **kwargs):
+            kwargs["probability"] = 1.0
+            return orig_pick(*args, **kwargs)
+
+        with (
+            patch("herandhim.channels.line_bot.reply_delay", return_value=0.0),
+            patch("herandhim.channels.line_bot.pick_line_sticker", side_effect=_always_pick),
+        ):
+            await bot.handle_webhook_payload({
+                "events": [{
+                    "type": "message",
+                    "replyToken": "rt-s1",
+                    "source": {"type": "user", "userId": "Ustkcd"},
+                    "message": {"id": "m1", "type": "text", "text": "คิดถึง"},
+                }]
+            })
+            await bot.handle_webhook_payload({
+                "events": [{
+                    "type": "message",
+                    "replyToken": "rt-s2",
+                    "source": {"type": "user", "userId": "Ustkcd"},
+                    "message": {"id": "m2", "type": "text", "text": "ทำไรอยู่"},
+                }]
+            })
+            await bot.handle_webhook_payload({
+                "events": [{
+                    "type": "message",
+                    "replyToken": "rt-s3",
+                    "source": {"type": "user", "userId": "Ustkcd"},
+                    "message": {"id": "s1", "type": "sticker", "packageId": "446", "stickerId": "1988"},
+                }]
+            })
+
+        self.assertTrue(any(m["type"] == "sticker" for m in sent_messages[0]))
+        self.assertFalse(any(m["type"] == "sticker" for m in sent_messages[1]))
+        self.assertTrue(any(m["type"] == "sticker" for m in sent_messages[2]))
+        await client.aclose()
+
+    async def test_phase95_thai_trailing_emoji_cadence(self) -> None:
+        from herandhim.core.humanize import ends_with_emoji, regulate_thai_trailing_emoji
+
+        self.assertTrue(ends_with_emoji("กินข้าวแล้วนะ 😊"))
+        self.assertTrue(ends_with_emoji("รักนะ ❤️"))
+        self.assertFalse(ends_with_emoji("กินข้าวแล้วนะ"))
+
+        # Under threshold (<2 consecutive emoji turns): keeps casual trailing emoji
+        self.assertEqual(
+            regulate_thai_trailing_emoji(["เดี๋ยวไปอาบน้ำนะ 😊"], [False, True]),
+            ["เดี๋ยวไปอาบน้ำนะ 😊"],
+        )
+        # After 2 consecutive emoji turns: drops casual trailing emoji
+        self.assertEqual(
+            regulate_thai_trailing_emoji(["เดี๋ยวไปอาบน้ำนะ 😊", "โอเคเลย ✨"], [True, True]),
+            ["เดี๋ยวไปอาบน้ำนะ", "โอเคเลย"],
+        )
+        # Strong emotions (shy, sulk, big laugh, goodnight) preserve emoji
+        self.assertEqual(
+            regulate_thai_trailing_emoji(["งื้อ เขินนะ 😳"], [True, True]),
+            ["งื้อ เขินนะ 😳"],
+        )
+        self.assertEqual(
+            regulate_thai_trailing_emoji(["ชิ งอนแล้ว 😤"], [True, True]),
+            ["ชิ งอนแล้ว 😤"],
+        )
+        self.assertEqual(
+            regulate_thai_trailing_emoji(["5555 ขำไม่ไหว 😂"], [True, True]),
+            ["5555 ขำไม่ไหว 😂"],
+        )
+        self.assertEqual(
+            regulate_thai_trailing_emoji(["ฝันดีนะ 🌙"], [True, True]),
+            ["ฝันดีนะ 🌙"],
+        )
+
+        # End-to-end LineBot across 4 Thai turns
+        sent_texts: list[list[str]] = []
+
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("/message/reply"):
+                body = json.loads(request.content.decode("utf-8"))
+                sent_texts.append([m["text"] for m in body["messages"] if m.get("type") == "text"])
+            return httpx.Response(200, json={})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+        bot = LineBot(
+            session_manager=self.sm,
+            channel_secret="sec",
+            channel_access_token="tok",
+            http_client=client,
+        )
+        agent = self.sm.get_or_create("line:Uemoji")
+        turn_replies = [
+            "กินข้าวแล้วนะ 😊",
+            "วันนี้อากาศดีจัง ✨",
+            "เดี๋ยวไปอาบน้ำก่อนนะ 💕",  # 3rd casual emoji turn -> dropped
+            "อาบเสร็จแล้วจ้า 😊",       # streak reset -> kept again
+        ]
+
+        with (
+            patch("herandhim.channels.line_bot.reply_delay", return_value=0.0),
+            patch("herandhim.channels.line_bot.pick_line_sticker", return_value=None),
+        ):
+            for idx, rtext in enumerate(turn_replies, start=1):
+                agent.reply_text = rtext
+                await bot.handle_webhook_payload({
+                    "events": [{
+                        "type": "message",
+                        "replyToken": f"rt-e{idx}",
+                        "source": {"type": "user", "userId": "Uemoji"},
+                        "message": {"id": f"me-{idx}", "type": "text", "text": f"คุย {idx}"},
+                    }]
+                })
+
+        self.assertEqual(sent_texts[0], ["กินข้าวแล้วนะ 😊"])
+        self.assertEqual(sent_texts[1], ["วันนี้อากาศดีจัง ✨"])
+        self.assertEqual(sent_texts[2], ["เดี๋ยวไปอาบน้ำก่อนนะ"])
+        self.assertEqual(sent_texts[3], ["อาบเสร็จแล้วจ้า 😊"])
+        await client.aclose()
+
+    async def test_phase95_context_aware_reply_pacing_active_vs_cold_busy(self) -> None:
+        import random
+        import time as _time
+        from herandhim.core.humanize import is_cold_or_busy_pacing, reply_delay
+
+        rng = random.Random(123)
+        # Active Rally: <=3m gap and free -> 2..7s
+        for _ in range(20):
+            d_active = reply_delay(
+                "โอเคเลย เดี๋ยวไปดูให้นะ",
+                availability="free",
+                gap_seconds=45.0,
+                context_aware=True,
+                rng=rng,
+            )
+            self.assertTrue(2.0 <= d_active <= 7.0, f"Expected 2..7s, got {d_active}")
+
+        # Cold Ping (>15m) and Busy/Sleeping/Light Busy -> 12..22s
+        for avail, gap in [("free", 1200.0), ("light_busy", 30.0), ("busy", 30.0), ("commuting", 30.0), ("sleeping", 30.0)]:
+            self.assertTrue(is_cold_or_busy_pacing(availability=avail, gap_seconds=gap))
+            d_slow = reply_delay(
+                "เพิ่งเห็นข้อความอะ เมื่อกี้ติดธุระอยู่",
+                availability=avail,
+                gap_seconds=gap,
+                context_aware=True,
+                rng=rng,
+            )
+            self.assertTrue(12.0 <= d_slow <= 22.0, f"Expected 12..22s for ({avail}, {gap}), got {d_slow}")
+
+        # Crisis / High Distress override -> short pause <= 4s even while sleeping/cold
+        self.assertFalse(is_cold_or_busy_pacing(availability="sleeping", gap_seconds=3600.0, skip_long_pause=True))
+        d_crisis = reply_delay(
+            "เราอยู่ตรงนี้นะ",
+            availability="sleeping",
+            gap_seconds=3600.0,
+            context_aware=True,
+            skip_long_pause=True,
+            rng=rng,
+        )
+        self.assertTrue(1.0 <= d_crisis <= 4.0, f"Expected 1..4s on crisis override, got {d_crisis}")
+
+        # End-to-end LineBot pacing & loading animation ordering
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+        bot = LineBot(
+            session_manager=self.sm,
+            channel_secret="sec",
+            channel_access_token="tok",
+            http_client=client,
+        )
+
+        # Case 1: Active Rally (last seen 30s ago, free) -> loading starts immediately, sleeps 2..7s, uses replyToken
+        events_order_active: list[tuple[str, float | None]] = []
+        bot._last_seen["Upace1"] = _time.time() - 30.0
+        agent1 = self.sm.get_or_create("line:Upace1")
+        agent1._last_life_status = {"availability": "free"}
+        agent1.reply_text = "กำลังดูอยู่เลย"
+
+        real_sleep = asyncio.sleep
+
+        async def _fake_loading_1(uid: str, seconds: int = 20) -> None:
+            events_order_active.append(("loading", float(seconds)))
+
+        async def _fake_sleep_1(sec: float) -> None:
+            await real_sleep(0)
+            events_order_active.append(("sleep", float(sec)))
+
+        async def _fake_reply_1(rt: str, msgs: list[dict]) -> bool:
+            events_order_active.append(("reply", None))
+            return True
+
+        with (
+            patch.object(bot, "show_loading_animation", side_effect=_fake_loading_1),
+            patch.object(bot, "reply_messages", side_effect=_fake_reply_1),
+            patch("herandhim.channels.line_bot.asyncio.sleep", side_effect=_fake_sleep_1),
+            patch("herandhim.channels.line_bot.pick_line_sticker", return_value=None),
+        ):
+            await bot.handle_webhook_payload({
+                "events": [{
+                    "type": "message",
+                    "replyToken": "rt-active",
+                    "source": {"type": "user", "userId": "Upace1"},
+                    "message": {"id": "mp1", "type": "text", "text": "ทำไรอยู่"},
+                }]
+            })
+
+        self.assertEqual(events_order_active[0][0], "loading")
+        active_sleeps = [v for k, v in events_order_active if k == "sleep" and v is not None]
+        self.assertTrue(len(active_sleeps) >= 1)
+        self.assertTrue(1.9 <= sum(active_sleeps) <= 7.1)
+        self.assertEqual(events_order_active[-1][0], "reply")
+
+        # Case 2: Cold Ping (>15m ago, free) -> silent wait first, loading near end, total 12..22s, still uses replyToken
+        events_order_cold: list[tuple[str, float | None]] = []
+        bot._last_seen["Upace2"] = _time.time() - 1200.0
+        agent2 = self.sm.get_or_create("line:Upace2")
+        agent2._last_life_status = {"availability": "free"}
+        agent2.reply_text = "เพิ่งหยิบมือถือขึ้นมาดูอะ"
+
+        async def _fake_loading_2(uid: str, seconds: int = 20) -> None:
+            events_order_cold.append(("loading", float(seconds)))
+
+        async def _fake_sleep_2(sec: float) -> None:
+            await real_sleep(0)
+            events_order_cold.append(("sleep", float(sec)))
+
+        async def _fake_reply_2(rt: str, msgs: list[dict]) -> bool:
+            events_order_cold.append(("reply", None))
+            return True
+
+        with (
+            patch.object(bot, "show_loading_animation", side_effect=_fake_loading_2),
+            patch.object(bot, "reply_messages", side_effect=_fake_reply_2),
+            patch("herandhim.channels.line_bot.asyncio.sleep", side_effect=_fake_sleep_2),
+            patch("herandhim.channels.line_bot.pick_line_sticker", return_value=None),
+        ):
+            await bot.handle_webhook_payload({
+                "events": [{
+                    "type": "message",
+                    "replyToken": "rt-cold",
+                    "source": {"type": "user", "userId": "Upace2"},
+                    "message": {"id": "mp2", "type": "text", "text": "ทักจ้า"},
+                }]
+            })
+
+        # First action must be the silent idle sleep, THEN loading animation, THEN tail sleep, THEN reply
+        self.assertEqual([k for k, _ in events_order_cold], ["sleep", "loading", "sleep", "reply"])
+        cold_sleeps = [v for k, v in events_order_cold if k == "sleep" and v is not None]
+        self.assertTrue(11.9 <= sum(cold_sleeps) <= 22.1)
+        self.assertEqual(bot.quota.status()["used"], 0)
+
+        # Case 3: Busy availability even with short gap -> slow pickup 12..22s, deferred loading
+        events_order_busy: list[tuple[str, float | None]] = []
+        bot._last_seen["Upace3"] = _time.time() - 20.0
+        agent3 = self.sm.get_or_create("line:Upace3")
+        agent3._last_life_status = {"availability": "busy"}
+        agent3.reply_text = "กำลังเรียนอยู่เลย เดี๋ยวทักกลับนะ"
+
+        async def _fake_loading_3(uid: str, seconds: int = 20) -> None:
+            events_order_busy.append(("loading", float(seconds)))
+
+        async def _fake_sleep_3(sec: float) -> None:
+            await real_sleep(0)
+            events_order_busy.append(("sleep", float(sec)))
+
+        async def _fake_reply_3(rt: str, msgs: list[dict]) -> bool:
+            events_order_busy.append(("reply", None))
+            return True
+
+        with (
+            patch.object(bot, "show_loading_animation", side_effect=_fake_loading_3),
+            patch.object(bot, "reply_messages", side_effect=_fake_reply_3),
+            patch("herandhim.channels.line_bot.asyncio.sleep", side_effect=_fake_sleep_3),
+            patch("herandhim.channels.line_bot.pick_line_sticker", return_value=None),
+        ):
+            await bot.handle_webhook_payload({
+                "events": [{
+                    "type": "message",
+                    "replyToken": "rt-busy",
+                    "source": {"type": "user", "userId": "Upace3"},
+                    "message": {"id": "mp3", "type": "text", "text": "ทำไรอยู่"},
+                }]
+            })
+
+        self.assertEqual([k for k, _ in events_order_busy], ["sleep", "loading", "sleep", "reply"])
+        busy_sleeps = [v for k, v in events_order_busy if k == "sleep" and v is not None]
+        self.assertTrue(11.9 <= sum(busy_sleeps) <= 22.1)
+        await client.aclose()
+
 
 if __name__ == "__main__":
     unittest.main()

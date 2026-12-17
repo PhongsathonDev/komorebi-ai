@@ -33,14 +33,19 @@ import httpx
 
 from .. import config
 from ..core.humanize import (
+    DeliveryCadenceTracker,
     balance_line_bubbles,
+    ends_with_emoji,
     estimate_typing_seconds,
     humanize_gap,
+    is_cold_or_busy_pacing,
     line_loading_seconds,
     maybe_add_typo_correction,
     pick_line_sticker,
+    regulate_thai_trailing_emoji,
     reply_delay,
     split_burst,
+    vary_bubble_rhythm,
 )
 
 if TYPE_CHECKING:
@@ -394,6 +399,7 @@ class LineBot:
         self.quota = quota or LinePushQuota(monthly_cap=monthly_push_cap)
         self.media_store = media_store or get_media_store()
         self._last_seen: dict[str, float] = {}
+        self._delivery_cadence = DeliveryCadenceTracker()
         self._user_id_saved: bool = False
         self._on_user_id_learned = None
         self._running: bool = False
@@ -799,6 +805,7 @@ class LineBot:
 
         if cmd in ("/reset", "/clear"):
             self._sm.reset(sid)
+            self._delivery_cadence.reset(sid)
             msg = (
                 "🧹 ล้างประวัติแชทเรียบร้อยแล้ว เริ่มคุยใหม่ได้เลยนะ (ความทรงจำและตัวตนยังอยู่ครบ)"
                 if _is_thai()
@@ -1286,6 +1293,7 @@ class LineBot:
             user_text=user_text,
             image_parts=combined_images,
             has_voice=has_voice,
+            user_sent_sticker=(msg_type == "sticker"),
         )
 
     async def _process_turn(
@@ -1298,6 +1306,7 @@ class LineBot:
         user_text: str,
         image_parts: list[dict[str, Any]],
         has_voice: bool,
+        user_sent_sticker: bool = False,
     ) -> None:
         sid = self._session_id(target_id)
         agent = self._sm.get_or_create(sid)
@@ -1311,11 +1320,32 @@ class LineBot:
 
         reply_in_kind = has_voice and self._line_reply_in_kind_mode() != "false"
 
-        if source_type == "user" and user_id:
+        early_gap_seconds: float | None = None
+        prev_ts_early = self._last_seen.get(target_id)
+        if prev_ts_early is not None:
+            early_gap_seconds = max(0.0, time.time() - prev_ts_early)
+        early_crisis = False
+        if is_companion and user_text:
+            try:
+                from ..core import safety as _safety
+                early_crisis = bool(_safety.detect_crisis(user_text))
+            except Exception:
+                pass
+        prev_life = getattr(agent, "_last_life_status", None)
+        prev_avail = str(prev_life.get("availability") or "free") if isinstance(prev_life, dict) else "free"
+        early_cold_or_busy = is_companion and is_cold_or_busy_pacing(
+            availability=prev_avail,
+            gap_seconds=early_gap_seconds,
+            skip_long_pause=early_crisis,
+        )
+
+        if source_type == "user" and user_id and not early_cold_or_busy:
             asyncio.create_task(
                 self.show_loading_animation(user_id, seconds=line_loading_seconds(len(user_text)))
             )
 
+        gap_seconds: float | None = None
+        llm_elapsed = 0.0
         try:
             async with self._sm.acquire(sid):
                 if is_companion:
@@ -1323,8 +1353,9 @@ class LineBot:
                     prev_ts = self._last_seen.get(target_id)
                     self._last_seen[target_id] = now_ts
                     gap_note = ""
-                    if prev_ts:
-                        mins = (now_ts - prev_ts) / 60.0
+                    if prev_ts is not None:
+                        gap_seconds = max(0.0, now_ts - prev_ts)
+                        mins = gap_seconds / 60.0
                         if mins >= 20:
                             gap_note = humanize_gap(mins)
                     agent._gap_note = gap_note
@@ -1353,7 +1384,9 @@ class LineBot:
 
                 loop = asyncio.get_running_loop()
                 self._register_file_sender(loop, target_id)
+                turn_start = time.monotonic()
                 reply = await loop.run_in_executor(None, agent.chat, chat_input)
+                llm_elapsed = max(0.0, time.monotonic() - turn_start)
         except Exception as exc:
             logger.exception("[LINE] Agent error")
             await self._send_reply_or_push(
@@ -1380,13 +1413,74 @@ class LineBot:
         availability = str(life_status.get("availability") or "free")
         busy_mode_active = bool(getattr(agent, "_last_busy_mode_active", False))
 
+        crisis_or_distress = False
+        conflict_active = False
         if is_companion:
             try:
-                await asyncio.sleep(
-                    min(reply_delay(reply, pace_multiplier=pace_mult, availability=availability), 6.0)
+                from ..core import safety as _safety
+                crisis_or_distress = bool(
+                    (user_text and _safety.detect_crisis(user_text))
+                    or getattr(agent, "_last_user_high_distress", False)
                 )
+                if hasattr(agent, "memory") and hasattr(agent.memory, "conflict"):
+                    conflict_active = bool(
+                        agent.memory.conflict.is_active(sensitivity=config.conflict_sensitivity())
+                    )
             except Exception:
                 pass
+        skip_imperfection = crisis_or_distress or conflict_active
+
+        if is_companion:
+            try:
+                target_delay = float(
+                    reply_delay(
+                        reply,
+                        pace_multiplier=pace_mult,
+                        availability=availability,
+                        gap_seconds=gap_seconds,
+                        context_aware=True,
+                        skip_long_pause=crisis_or_distress,
+                    )
+                )
+            except Exception:
+                target_delay = 0.0
+            if target_delay > 0.0:
+                remaining_wait = max(0.0, target_delay - llm_elapsed)
+                if reply_token:
+                    # Keep total turn latency comfortably inside LINE replyToken lifetime (~30-50s)
+                    remaining_wait = min(remaining_wait, max(0.0, 32.0 - llm_elapsed))
+                is_cold_busy = is_cold_or_busy_pacing(
+                    availability=availability,
+                    gap_seconds=gap_seconds,
+                    skip_long_pause=crisis_or_distress,
+                )
+                try:
+                    if is_cold_busy and remaining_wait > 0.0:
+                        typing_tail = min(
+                            remaining_wait,
+                            max(2.5, min(5.5, estimate_typing_seconds(cleaned, pace_multiplier=pace_mult) + 1.5)),
+                        )
+                        idle_wait = max(0.0, remaining_wait - typing_tail)
+                        if idle_wait > 0.0:
+                            await asyncio.sleep(idle_wait)
+                        if source_type == "user" and user_id:
+                            asyncio.create_task(
+                                self.show_loading_animation(
+                                    user_id, seconds=line_loading_seconds(len(cleaned)),
+                                )
+                            )
+                        if typing_tail > 0.0:
+                            await asyncio.sleep(typing_tail)
+                    elif remaining_wait > 0.0:
+                        if early_cold_or_busy and source_type == "user" and user_id:
+                            asyncio.create_task(
+                                self.show_loading_animation(
+                                    user_id, seconds=line_loading_seconds(len(cleaned)),
+                                )
+                            )
+                        await asyncio.sleep(remaining_wait)
+                except Exception:
+                    pass
 
         if is_companion and busy_mode_active and availability in ("busy", "commuting", "sleeping"):
             try:
@@ -1408,26 +1502,40 @@ class LineBot:
         ):
             return
 
-        skip_imperfection = False
+        dom_emo = ""
+        turn_idx = 0
         if is_companion:
             try:
-                from ..core import safety as _safety
-                if _safety.detect_crisis(user_text) or getattr(agent, "_last_user_high_distress", False):
-                    skip_imperfection = True
-                elif hasattr(agent, "memory") and hasattr(agent.memory, "conflict"):
-                    if agent.memory.conflict.is_active(sensitivity=config.conflict_sensitivity()):
-                        skip_imperfection = True
+                if hasattr(agent, "memory") and hasattr(agent.memory, "emotion_state"):
+                    dom_emo = agent.memory.emotion_state.dominant_emotion()[0]
             except Exception:
                 pass
 
-        if is_companion:
+            is_th = _is_thai()
+            turn_idx = self._delivery_cadence.begin_turn(sid)
             parts = [p[:LINE_MAX_TEXT_LEN] for p in split_burst(cleaned) if p.strip()]
             if self._burst_mode == "economy":
                 parts = balance_line_bubbles(parts, max_bubbles=3)
+            parts = vary_bubble_rhythm(
+                parts,
+                self._delivery_cadence.recent_bubble_counts(sid),
+            )
+            if is_th and not crisis_or_distress:
+                parts = regulate_thai_trailing_emoji(
+                    parts,
+                    self._delivery_cadence.recent_emoji_endings(sid),
+                    emotion=dom_emo,
+                    is_thai=True,
+                )
+            self._delivery_cadence.record_turn_delivery(
+                sid,
+                bubble_count=len(parts),
+                ended_with_emoji=bool(parts and ends_with_emoji(parts[-1])),
+            )
             parts = maybe_add_typo_correction(
                 parts,
                 enabled=config.human_imperfection_enabled() and not skip_imperfection,
-                is_thai=_is_thai(),
+                is_thai=is_th,
             )
         else:
             parts = _split_message(cleaned, limit=LINE_MAX_TEXT_LEN)
@@ -1437,16 +1545,14 @@ class LineBot:
 
         msg_objs: list[dict[str, Any]] = [{"type": "text", "text": p} for p in parts]
         if is_companion and len(msg_objs) < LINE_MAX_MESSAGES_PER_CALL:
-            dom_emo = ""
-            try:
-                if hasattr(agent, "memory") and hasattr(agent.memory, "emotion_state"):
-                    dom_emo = agent.memory.emotion_state.dominant_emotion()[0]
-            except Exception:
-                pass
             sticker = pick_line_sticker(
                 cleaned,
                 emotion=dom_emo,
                 enabled=config.line_send_stickers() and not skip_imperfection,
+                session_id=sid,
+                user_sent_sticker=user_sent_sticker,
+                turn_index=turn_idx,
+                tracker=self._delivery_cadence,
             )
             if sticker:
                 msg_objs.append(sticker)
