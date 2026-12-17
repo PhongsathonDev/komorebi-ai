@@ -328,3 +328,14 @@ def test_line_bot_clean_response_strips_tags_cjk_and_english_leaks():
     # Non-Thai mode strips tags but preserves CJK
     cn_dirty = "<final>今天好累啊</final>\n</div>"
     assert _clean_response(cn_dirty, is_thai=False) == "今天好累啊"
+
+
+def test_telegram_bot_clean_response_parity_with_line():
+    from herandhim.channels.telegram_bot import _clean_response as tg_clean_response
+
+    dirty = "<think>secret</think>วันนี้ทำอะไรอยู่Roomบ้างอ่ะ\nพอเราจะทำงาน它也มาเกาะขา</final>\n</div>"
+    assert tg_clean_response(dirty, user_text="ทำไรอยู่", is_thai=True) == (
+        "วันนี้ทำอะไรอยู่ห้องบ้างอ่ะ\nพอเราจะทำงานมาเกาะขา"
+    )
+    assert tg_clean_response("</final>\n</div>", is_thai=True) == ""
+    assert tg_clean_response("<final>今天好累啊</final>\n</div>", is_thai=False) == "今天好累啊"
