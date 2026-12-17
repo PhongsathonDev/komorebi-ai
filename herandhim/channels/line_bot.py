@@ -56,13 +56,20 @@ DEFAULT_IMAGE_DEBOUNCE_SEC = 2.5
 DEFAULT_TEXT_DEBOUNCE_SEC = 1.8
 
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
-_LEAKED_TOOL_RE = re.compile(
-    r"<\s*\|?\s*(?:DSML|antml)\s*\|\s*function_calls[^>]*>"
-    r"[\s\S]*?"
-    r"<\s*/\s*\|?\s*(?:DSML|antml)\s*\|\s*function_calls\s*>",
-    re.IGNORECASE,
-)
 _PROGRESS_LINE_RE = re.compile(r"\n\n.{0,60}[：:]\s*\n\n")
+_THAI_CHAR_RE = re.compile(r"[\u0e00-\u0e7f]")
+
+
+def _should_clean_thai(text: str, is_thai: bool | None) -> bool:
+    if is_thai is not None:
+        return is_thai
+    lang_code = (
+        config.get_str("agent", "language", default="")
+        or config.get_str("companion", "userLanguage", default="")
+    ).strip().lower()
+    if lang_code:
+        return lang_code.startswith("th")
+    return bool(_THAI_CHAR_RE.search(text or ""))
 
 
 def verify_signature(body: bytes, signature: str | None, channel_secret: str) -> bool:
@@ -74,16 +81,30 @@ def verify_signature(body: bytes, signature: str | None, channel_secret: str) ->
     return hmac.compare_digest(expected, signature.strip())
 
 
-def _clean_response(text: str) -> str:
-    """Strip leaked tool-call XML/DSML markup and excess whitespace."""
-    text = _LEAKED_TOOL_RE.sub("", text)
+def _clean_response(
+    text: str,
+    *,
+    user_text: str = "",
+    is_thai: bool | None = None,
+) -> str:
+    """Strip leaked XML/HTML/DSML markup, excess whitespace, and Thai leaks."""
+    from ..core.thai_style import clean_thai_ai_slop, strip_leaked_markup
+
+    text = strip_leaked_markup(text or "")
     text = re.sub(r"\n{3,}", "\n\n", text)
     for _ in range(10):
         cleaned = _PROGRESS_LINE_RE.sub("\n\n", text)
         if cleaned == text:
             break
         text = cleaned
-    return text.strip()
+    cleaned_text = text.strip()
+    if cleaned_text and _should_clean_thai(cleaned_text, is_thai):
+        cleaned_text = clean_thai_ai_slop(
+            cleaned_text,
+            allow_empty=True,
+            user_text=user_text,
+        )
+    return cleaned_text
 
 
 def _split_message(text: str, limit: int = LINE_MAX_TEXT_LEN) -> list[str]:
@@ -1343,7 +1364,11 @@ class LineBot:
         if not reply:
             return
 
-        cleaned = _clean_response(reply)
+        cleaned = _clean_response(
+            reply,
+            user_text=user_text,
+            is_thai=(is_companion and _is_thai()),
+        )
         if not cleaned:
             return
 

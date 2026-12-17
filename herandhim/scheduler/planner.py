@@ -788,6 +788,11 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
         persona = _load_text(os.path.join(pkg_dir, "templates", "persona", "girlfriend.md"))
 
     soul = _load_text(os.path.join(context_dir, "soul"))
+    if lang_code.startswith("th"):
+        from ..core.thai_style import is_legacy_chinese_soul, load_thai_soul_template
+
+        if not soul or is_legacy_chinese_soul(soul):
+            soul = load_thai_soul_template() or soul
     if not soul:
         soul = _load_text(os.path.join(pkg_dir, "templates", "soul", "SOUL.md"))
 

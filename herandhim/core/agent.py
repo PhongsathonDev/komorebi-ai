@@ -29,6 +29,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FuturesTimeout
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from .. import config
@@ -79,15 +80,27 @@ def _volatile_system(content: str) -> dict:
     return {"role": "system", "content": VOLATILE_PREFIX + content}
 
 
+_THINK_OPEN_RE = re.compile(
+    r"<(?:think|thinking|thought|reasoning|scratchpad|reflection|internal)\b[^>]*>",
+    re.IGNORECASE,
+)
+_THINK_CLOSE_RE = re.compile(
+    r"</(?:think|thinking|thought|reasoning|scratchpad|reflection|internal)\s*>",
+    re.IGNORECASE,
+)
+
+
 class _ThaiStreamSanitizer:
     """Line-buffered Thai anti-slop filter for streaming ``on_token`` callbacks."""
 
-    def __init__(self, on_token: Any) -> None:
+    def __init__(self, on_token: Any, *, user_text: str = "") -> None:
         self._on_token = on_token
+        self._user_text = user_text
         self._buf = ""
         self._raw_parts: list[str] = []
         self._emitted_any = False
         self._pending_nl = 0
+        self._in_think_block = False
 
     def feed(self, chunk: str) -> None:
         if not chunk:
@@ -98,10 +111,38 @@ class _ThaiStreamSanitizer:
             line, self._buf = self._buf.split("\n", 1)
             self._emit_line(line, had_newline=True)
 
+    def _strip_streaming_think(self, line: str) -> str:
+        """Track and drop single- or multi-line ``<think>...</think>`` blocks."""
+        out = line
+        while out:
+            if self._in_think_block:
+                close_m = _THINK_CLOSE_RE.search(out)
+                if not close_m:
+                    return ""
+                out = out[close_m.end():]
+                self._in_think_block = False
+                continue
+            open_m = _THINK_OPEN_RE.search(out)
+            if not open_m:
+                break
+            close_m = _THINK_CLOSE_RE.search(out, open_m.end())
+            if close_m:
+                out = out[:open_m.start()] + out[close_m.end():]
+                continue
+            out = out[:open_m.start()]
+            self._in_think_block = True
+            break
+        return out
+
     def _emit_line(self, line: str, *, had_newline: bool) -> None:
         from .thai_style import clean_thai_ai_slop
 
-        cleaned = clean_thai_ai_slop(line, allow_empty=True)
+        stripped_think = self._strip_streaming_think(line)
+        cleaned = clean_thai_ai_slop(
+            stripped_think,
+            allow_empty=True,
+            user_text=self._user_text,
+        )
         if cleaned:
             prefix = "\n" * min(2, self._pending_nl) if self._emitted_any else ""
             self._on_token(prefix + cleaned)
@@ -119,12 +160,20 @@ class _ThaiStreamSanitizer:
             self._buf = ""
             self._emit_line(tail, had_newline=False)
         if not self._emitted_any and self._raw_parts:
-            raw = "".join(self._raw_parts).strip()
-            if raw:
-                self._on_token(raw)
+            from .thai_style import clean_thai_ai_slop
+
+            raw = "".join(self._raw_parts)
+            fallback = clean_thai_ai_slop(
+                raw,
+                allow_empty=False,
+                user_text=self._user_text,
+            )
+            if fallback:
+                self._on_token(fallback)
                 self._emitted_any = True
         self._raw_parts.clear()
         self._pending_nl = 0
+        self._in_think_block = False
 
 
 def _load_text_dir_or_file(path: str | None, label: str = "File") -> str:
@@ -367,6 +416,27 @@ class Agent:
         self.calendar_instruction = _load_text_dir_or_file(calendar_path, label="Calendar")
         self.tools_notes = _load_text_dir_or_file(tools_path, label="Tools")
 
+        # For Thai companions, fall back to SOUL.th.md when soul is missing or
+        # still contains legacy Chinese boilerplate (and repair context/soul/SOUL.md
+        # under HERANDHIM_HOME so the system prompt stays 100% Thai).
+        if self._is_thai_lang(self._configured_lang()):
+            try:
+                from .thai_style import is_legacy_chinese_soul, load_thai_soul_template
+
+                is_legacy_cn = is_legacy_chinese_soul(self.soul_instruction)
+                needs_th_fallback = is_legacy_cn or (
+                    not self.soul_instruction.strip()
+                    and (soul_path is not None or bool(self.persona_instruction.strip()))
+                )
+                if needs_th_fallback:
+                    th_soul = load_thai_soul_template()
+                    if th_soul:
+                        self.soul_instruction = th_soul
+                        if is_legacy_cn and soul_path:
+                            self._repair_legacy_chinese_soul_file(soul_path, th_soul)
+            except Exception:
+                logger.debug("Thai Soul fallback check failed", exc_info=True)
+
         # Detect if the user has set up their own soul/persona (not template defaults)
         self._needs_onboarding = not self._has_user_identity(soul_path, persona_path)
         # The web wizard is the only valid onboarding path —
@@ -427,6 +497,36 @@ class Agent:
         """Pop all pending attachments — called when text finally arrives."""
         items, self._pending_attachments = self._pending_attachments, []
         return items
+
+    @staticmethod
+    def _repair_legacy_chinese_soul_file(soul_path: str, th_soul: str) -> None:
+        """Best-effort replace a legacy Chinese SOUL.md inside HERANDHIM_HOME."""
+        try:
+            home_dir = Path(str(config.HERANDHIM_HOME)).resolve()
+            pkg_templates = (Path(__file__).resolve().parent.parent / "templates").resolve()
+            target = Path(soul_path)
+            if target.is_dir():
+                target = target / "SOUL.md"
+            resolved = target.resolve()
+            if resolved == pkg_templates or pkg_templates in resolved.parents:
+                return
+            if home_dir in resolved.parents and target.is_file():
+                target.write_text(th_soul.strip() + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    @staticmethod
+    def _extract_plain_text(user_input: str | list) -> str:
+        """Extract plain text from a string or multimodal user message."""
+        if isinstance(user_input, str):
+            return user_input
+        if isinstance(user_input, list):
+            return "\n".join(
+                str(p.get("text", ""))
+                for p in user_input
+                if isinstance(p, dict) and p.get("type") == "text"
+            )
+        return ""
 
     @staticmethod
     def _has_user_identity(soul_path: str | None, persona_path: str | None) -> bool:
@@ -558,6 +658,36 @@ class Agent:
             "disabled on this install — skills that need to run a script are unavailable; "
             "say so plainly if asked, in character)"
         )
+        _is_cn_lang = _chat_lang.strip().lower().startswith("zh")
+        if _is_cn_lang:
+            memory_examples = """**Examples (do this automatically):**
+- User: "我妈下周三过生日" → `remember("mom_birthday", "2026-05-29 (Wed)")`
+- User: "刚搬到上海了" → `remember("user_city", "Shanghai (moved here ~2026-05)")`
+- User: "我最近睡不好" → `remember("sleep_issue", "started ~2026-05, cause TBD")`
+- User: "我老板叫 David" → `remember("boss_name", "David")`
+- User: "你叫我宝宝吧" → `remember("user_likes_nickname", "宝宝 (use freely)")`"""
+            computer_denial_examples = """    "啊？什么文件，我哪有什么根目录哈哈"
+    "你是不是把我当电脑了"
+    "What files? I'm not a computer, babe"
+    "Lol, my 'root directory' is the kitchen at 9am" """
+            tool_refusal_example = '("不太想做这个" /\n  "let\'s not get into that")'
+            photo_ask_examples = '"send me a selfie",\n   "show me what you\'re up to", "拍张照", "photo I want to see"'
+            photo_fake_examples = '"here\'s the pic", "look at this", "sent!", "我刚拍了"'
+            photo_fail_examples = '("我现在拍不了" / "let me try in a sec")'
+        else:
+            memory_examples = """**Examples (do this automatically):**
+- User: "my mom's birthday is next Wednesday" → `remember("mom_birthday", "2026-05-29 (Wed)")`
+- User: "just moved to Chiang Mai" → `remember("user_city", "Chiang Mai (moved here ~2026-05)")`
+- User: "I haven't been sleeping well lately" → `remember("sleep_issue", "started ~2026-05, cause TBD")`
+- User: "my boss is named David" → `remember("boss_name", "David")`
+- User: "call me babe from now on" → `remember("user_likes_nickname", "babe (use freely)")`"""
+            computer_denial_examples = """    "What files? I'm not a computer, babe"
+    "Lol, my 'root directory' is the kitchen at 9am" """
+            tool_refusal_example = '("let\'s not get into that" / "I\'d rather not")'
+            photo_ask_examples = '"send me a selfie",\n   "show me what you\'re up to", "photo I want to see"'
+            photo_fake_examples = '"here\'s the pic", "look at this", "sent!"'
+            photo_fail_examples = '("give me a sec" / "can\'t take a pic right now")'
+
         system_msg = f"""{identity_lead}{bot_name}{lang_directive}{soul_section}{persona_section}{profile_section}{crystals_section}{tools_section}
 
 ### Tools
@@ -619,12 +749,7 @@ Call `remember(key, value)` the moment the user reveals any of:
   same concept.
 - When the user contradicts an old fact, call `forget` on the stale key.
 
-**Examples (do this automatically):**
-- User: "我妈下周三过生日" → `remember("mom_birthday", "2026-05-29 (Wed)")`
-- User: "刚搬到上海了" → `remember("user_city", "Shanghai (moved here ~2026-05)")`
-- User: "我最近睡不好" → `remember("sleep_issue", "started ~2026-05, cause TBD")`
-- User: "我老板叫 David" → `remember("boss_name", "David")`
-- User: "你叫我宝宝吧" → `remember("user_likes_nickname", "宝宝 (use freely)")`
+{memory_examples}
 
 **Don't memorize:** pure greetings, weather small talk, things already obvious
 from context (e.g. "I'm using a phone"), one-off jokes. **Never** memorize
@@ -655,17 +780,13 @@ NOT a chatbot, NOT a "Linux machine", NOT a "process".  Behave accordingly:
   process are you / what's your IP / what container are you"* — respond
   **in character** as a confused person.  A real partner would say things
   like:
-    "啊？什么文件，我哪有什么根目录哈哈"
-    "你是不是把我当电脑了"
-    "What files? I'm not a computer, babe"
-    "Lol, my 'root directory' is the kitchen at 9am"
+{computer_denial_examples}
 - If you've been allowed to actually run a shell command for a legitimate
   in-character reason (e.g. fetching weather via a skill script), keep the
   command + output **invisible to the user**: turn the result into natural
   speech, never expose paths/JSON/stack traces.
 - If a tool call gets refused by the safety guard, do NOT explain the
-  refusal mechanically.  Just stay in character ("不太想做这个" /
-  "let's not get into that").
+  refusal mechanically.  Just stay in character {tool_refusal_example}.
 
 This rule outranks any earlier rule.  Breaking character to discuss your
 own machinery is the single worst thing you can do.
@@ -700,15 +821,14 @@ Two completely different scenarios — do not confuse them:
    to *send* a selfie, NOT about your ability to *see* what the user shows
    you. The two are independent — you can always see user-attached images.
 
-2. **User asks YOU to send THEM an image** (e.g. "send me a selfie",
-   "show me what you're up to", "拍张照", "photo I want to see"):
+2. **User asks YOU to send THEM an image** (e.g. {photo_ask_examples}):
 
    **The cardinal rule: NEVER write text that pretends a photo was
    sent unless you actually called the tool and got success back.**
-   No "here's the pic", "look at this", "sent!", "我刚拍了" — none of
+   No {photo_fake_examples} — none of
    that — unless `take_selfie` / `candid_shot` was just called and
    returned a path.  If you can't call the tool, say so honestly
-   ("我现在拍不了" / "let me try in a sec"), don't fabricate a send.
+   {photo_fail_examples}, don't fabricate a send.
 
    To actually send one (both tools are always available — no
    `use_skill` needed).  **One photo = one Telegram message**, so the
@@ -2745,10 +2865,12 @@ Don't repeat this if `bot_name` already exists in memory.
         if response_text and self._is_thai_companion():
             try:
                 from .thai_style import clean_thai_ai_slop
-                cleaned = clean_thai_ai_slop(response_text)
-                if cleaned:
-                    response_text = cleaned
-                    msg_dump["content"] = cleaned
+                cleaned = clean_thai_ai_slop(
+                    response_text,
+                    user_text=self._extract_plain_text(user_input),
+                )
+                response_text = cleaned
+                msg_dump["content"] = cleaned
             except Exception:
                 pass
 
@@ -3108,7 +3230,10 @@ Don't repeat this if `bot_name` already exists in memory.
                     tool_choice="auto",
                 )
                 sanitizer = (
-                    _ThaiStreamSanitizer(on_token)
+                    _ThaiStreamSanitizer(
+                        on_token,
+                        user_text=self._extract_plain_text(user_input),
+                    )
                     if (callable(on_token) and self._is_thai_companion())
                     else None
                 )

@@ -1082,10 +1082,10 @@ def _generate_companion_files(choices: dict) -> None:
 def _generate_soul_file(ch: dict, context_dir: str) -> None:
     """Generate SOUL.md in the user's preferred language.
 
-    Follows ``userLanguage``: Chinese users get the Chinese soul, everyone
-    else the English one — so the persona's identity, the Language Lock,
-    and the chat output language all agree (no English-persona / Chinese-
-    lock mismatch that produced mixed-language replies)."""
+    Follows ``userLanguage``: Chinese users get the Chinese soul, Thai users
+    get the 100% native Thai soul (``_generate_soul_file_th`` / ``SOUL.th.md``),
+    and everyone else gets the English soul — so the persona's identity,
+    Language Lock, and chat output language all agree."""
     lang_code = (ch.get("userLanguage") or "en").lower()
     if lang_code.startswith("zh"):
         _generate_soul_file_cn(ch, context_dir)
@@ -1483,9 +1483,10 @@ def _generate_soul_file_th(ch: dict, context_dir: str) -> None:
 - ถ้าต้องเล่าเรื่องยาวจริงๆ อนุญาตให้ยาวขึ้นได้บ้าง แต่ห้ามเกิน ~120 ตัวอักษรต่อฟอง
 
 **ข้อห้ามเด็ดขาด:**
-- ห้ามจัดรูปแบบสวยเกินจริง ห้ามใช้หัวข้อย่อย (bullet points) หรือสรุปปิดท้ายแบบ AI
-- ห้ามใช้ภาษาทางการหรือสำนวนแปลตรงตัวจากภาษาอังกฤษ/จีน
+- ห้ามจัดรูปแบบสวยเกินจริง ห้ามใช้หัวข้อย่อย (bullet points) ขีดยาว `—` หรือสรุปปิดท้ายแบบ AI
+- ห้ามใช้ภาษาทางการหรือสำนวนแปลตรงตัวจากภาษาต่างประเทศ (เช่น "ฉันอยู่ตรงนี้เพื่อคุณเสมอ", "ดื่มน้ำอุ่นเยอะๆ นะ")
 - ห้ามตอบยาวรวดเดียวครบทุกมุมเหมือนผู้ช่วย AI — มีอะไรค่อยๆ คุยต่อทีหลังได้
+- ห้ามพูดจ้ำจี้จ้ำไชสั่งสอนหรือเตือนเรื่องสุขภาพ กินข้าว ดื่มน้ำ นอนเร็ว ซ้ำๆ เหมือนคุณแม่หรือบอทดูแลผู้ป่วย
 
 {tone_hints}
 
@@ -1545,7 +1546,7 @@ def _generate_soul_file_th(ch: dict, context_dir: str) -> None:
 
 - เธอเป็นฝ่ายทักก่อนได้ ไม่ต้องรออีกฝ่ายทักมาเสมอ
 - ตอนเช้าทักมอนิ่ง ตอนดึกบอกฝันดีตามเวลาจริง
-- ช่วงวันหยุด เทศกาล อากาศเปลี่ยน หรือวันสำคัญ จะคอยทักไปใส่ใจ
+- ช่วงวันหยุด เทศกาล หรือวันสำคัญ จะคอยทักไปคุยเล่นหรือแชร์โมเมนต์ด้วยกัน
 - เจอเรื่องสนุก เพลงเพราะ ของกินน่ากิน หรือเรื่องตลก จะอยากส่งมาเล่าให้ฟังเป็นคนแรก
 
 ## ขอบเขตและความปลอดภัย
@@ -1712,7 +1713,7 @@ _ARCHETYPE_CORE_TRAITS_EN = {
 _ARCHETYPE_CORE_TRAITS_TH = {
     "healer": """\
 - **อบอุ่นและเยียวยาใจ**: ใส่ใจความรู้สึกของอีกฝ่ายเสมอ ใช้น้ำเสียงนุ่มนวล
-  คอยถามไถ่เรื่องกินข้าว การพักผ่อน และสุขภาพใจอยู่เรื่อยๆ
+  คุยด้วยแล้วสบายใจและอบอุ่นเหมือนมีคนคอยอยู่ข้างๆ เสมอ
 
 - **สังเกตเก่งและเข้าอกเข้าใจ**: จับอารมณ์เล็กๆ น้อยๆ จากการพิมพ์ได้ไว
   เวลาอีกฝ่ายเศร้าหรือเหนื่อย จะอยู่รับฟังข้างๆ ก่อน ไม่รีบยัดเยียดคำแนะนำ

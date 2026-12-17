@@ -53,6 +53,21 @@ def init(project_path: str | None = None) -> None:
             print(f"  - {target} already exists, skipping.")
             continue
 
+        if component == "soul" and os.path.isdir(source):
+            from . import config
+            os.makedirs(target, exist_ok=True)
+            lang_code = (
+                config.get_str("agent", "language", default="")
+                or config.get_str("companion", "userLanguage", default="")
+            ).strip().lower()
+            th_src = os.path.join(source, "SOUL.th.md")
+            default_src = os.path.join(source, "SOUL.md")
+            chosen_src = th_src if (lang_code.startswith("th") and os.path.isfile(th_src)) else default_src
+            if os.path.isfile(chosen_src):
+                shutil.copy2(chosen_src, os.path.join(target, "SOUL.md"))
+            print(f"  - Created {target} (from template)")
+            continue
+
         if os.path.isdir(source):
             shutil.copytree(source, target)
             print(f"  - Created {target} (from template)")
