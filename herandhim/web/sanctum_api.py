@@ -155,12 +155,21 @@ def _status_for_gap(seconds_since_last: float | None) -> tuple[str, str, str]:
     return ("offline", "gray", "Resting")
 
 
+def _truncate_tagline(text: str, limit: int) -> str:
+    """Trim *text* to *limit* characters, appending an ellipsis when truncated."""
+    cleaned = str(text or "").strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: limit - 1].rstrip() + "…"
+
+
 async def status(request: Request) -> JSONResponse:
     last_at = _fetch_last_message_at()
     seconds_since = None
     if last_at is not None:
         seconds_since = (datetime.now(timezone.utc) - last_at).total_seconds()
     status_str, color, tagline = _status_for_gap(seconds_since)
+    presence_label = tagline
     life_status: dict[str, Any] = {}
     try:
         from ..core import life_sim
@@ -169,15 +178,23 @@ async def status(request: Request) -> JSONResponse:
             act = str(life_status["activity"]).strip()
             avail = str(life_status.get("availability") or "").lower()
             if avail == "sleeping":
-                tagline = f"Sleeping · {act[:40]}"
-            elif avail in ("busy", "commuting") or status_str == "offline":
-                tagline = f"{act[:48]}"
+                presence_label = "Sleeping"
+                tagline = f"Sleeping · {_truncate_tagline(act, 40)}"
+            elif avail == "busy":
+                presence_label = "Busy"
+                tagline = _truncate_tagline(act, 48)
+            elif avail == "commuting":
+                presence_label = "On the way"
+                tagline = _truncate_tagline(act, 48)
+            elif status_str == "offline":
+                tagline = _truncate_tagline(act, 48)
     except Exception:
         life_status = {}
     return JSONResponse({
         "status":          status_str,
         "color":           color,
         "tagline":         tagline,
+        "presenceLabel":   presence_label,
         "seconds_since":   int(seconds_since) if seconds_since is not None else None,
         "lifeStatus":      life_status,
     })

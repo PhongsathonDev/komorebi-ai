@@ -82,6 +82,7 @@ class StructuredDailyPlan:
     mood: str = ""
     weather: str = ""
     holiday: str = ""
+    relationship_stage: str = ""
     slots: list[ScheduleSlot] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -90,6 +91,7 @@ class StructuredDailyPlan:
             "mood": self.mood,
             "weather": self.weather,
             "holiday": self.holiday,
+            "relationship_stage": self.relationship_stage,
             "slots": [s.to_dict() for s in self.slots],
         }
 
@@ -292,6 +294,7 @@ def parse_llm_plan_output(
     mood: str = "",
     weather: str = "",
     holiday: str = "",
+    relationship_stage: str = "",
 ) -> StructuredDailyPlan:
     """Parse LLM schedule output (JSON preferred, markdown fallback) into a StructuredDailyPlan."""
     date_val = date_str or timectx.now_in_bot_tz().date().isoformat()
@@ -359,6 +362,7 @@ def parse_llm_plan_output(
         mood=mood,
         weather=weather,
         holiday=holiday,
+        relationship_stage=relationship_stage,
         slots=slots,
     )
 
@@ -467,6 +471,7 @@ def load_structured_plan(
                             mood=str(raw.get("mood") or ""),
                             weather=str(raw.get("weather") or ""),
                             holiday=str(raw.get("holiday") or ""),
+                            relationship_stage=str(raw.get("relationship_stage") or ""),
                             slots=slots,
                         )
                         return plan if _plan_valid_for_now(plan, cur) else None

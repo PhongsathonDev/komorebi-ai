@@ -271,31 +271,41 @@ def reload_runtime_settings(
         if _proactive_messenger is not None:
             tg_bot = getattr(_proactive_messenger, "_telegram_bot", None)
             if tg_bot is not None:
-                if proactive_enabled:
+                if proactive_enabled and config.proactive_channel_allowed("telegram"):
                     cid = get_proactive_chat_id()
                     if cid:
                         _proactive_messenger.register(_global_scheduler, cid, channel="telegram")
+                        tg_bot._on_chat_id_learned = None
                     else:
                         _proactive_messenger.unregister(_global_scheduler, channel="telegram")
-                        tg_bot._on_chat_id_learned = lambda learned_cid: _proactive_messenger.register(
-                            _global_scheduler, learned_cid, channel="telegram"
-                        )
+
+                        def _on_tg_learned(learned_cid: int) -> None:
+                            if config.get_bool("proactive", "enabled", default=True) and config.proactive_channel_allowed("telegram"):
+                                _proactive_messenger.register(_global_scheduler, learned_cid, channel="telegram")
+
+                        tg_bot._on_chat_id_learned = _on_tg_learned
                 else:
                     _proactive_messenger.unregister(_global_scheduler, channel="telegram")
+                    tg_bot._on_chat_id_learned = None
 
             line_bot = getattr(_proactive_messenger, "_line_bot", None)
             if line_bot is not None:
-                if proactive_enabled:
+                if proactive_enabled and config.proactive_channel_allowed("line"):
                     uid = get_proactive_line_user_id()
                     if uid:
                         _proactive_messenger.register(_global_scheduler, uid, channel="line")
+                        line_bot._on_user_id_learned = None
                     else:
                         _proactive_messenger.unregister(_global_scheduler, channel="line")
-                        line_bot._on_user_id_learned = lambda learned_uid: _proactive_messenger.register(
-                            _global_scheduler, learned_uid, channel="line"
-                        )
+
+                        def _on_line_learned(learned_uid: str) -> None:
+                            if config.get_bool("proactive", "enabled", default=True) and config.proactive_channel_allowed("line"):
+                                _proactive_messenger.register(_global_scheduler, learned_uid, channel="line")
+
+                        line_bot._on_user_id_learned = _on_line_learned
                 else:
                     _proactive_messenger.unregister(_global_scheduler, channel="line")
+                    line_bot._on_user_id_learned = None
 
         if _selfie_scheduler is not None:
             selfie_slots = _selfie_scheduler.register()
@@ -311,6 +321,7 @@ def reload_runtime_settings(
     return {
         "schedulerRunning": bool(_global_scheduler is not None),
         "proactiveEnabled": proactive_enabled,
+        "proactivePrimaryChannel": config.proactive_primary_channel(),
         "selfieSlots": selfie_slots,
         "overnightEnabled": overnight_active,
     }
@@ -320,9 +331,18 @@ def get_runtime_settings_status() -> dict:
     """Return live status of proactive messaging, selfie scheduler, and overnight jobs."""
     sched = _global_scheduler
     proactive_enabled = config.get_bool("proactive", "enabled", default=True)
+    primary_channel = config.proactive_primary_channel()
     tg_chat_id = get_proactive_chat_id()
     line_user_id = get_proactive_line_user_id()
 
+    tg_connected = bool(
+        _proactive_messenger is not None
+        and getattr(_proactive_messenger, "_telegram_bot", None) is not None
+    )
+    line_connected = bool(
+        _proactive_messenger is not None
+        and getattr(_proactive_messenger, "_line_bot", None) is not None
+    )
     tg_job_active = bool(sched is not None and sched.get_job("proactive_tick") is not None)
     line_job_active = bool(sched is not None and sched.get_job("proactive_tick_line") is not None)
     today_counts = {}
@@ -359,6 +379,9 @@ def get_runtime_settings_status() -> dict:
         "schedulerRunning": bool(sched is not None),
         "proactive": {
             "enabled": proactive_enabled,
+            "primaryChannel": primary_channel,
+            "telegramConnected": tg_connected,
+            "lineConnected": line_connected,
             "telegramJobActive": tg_job_active,
             "lineJobActive": line_job_active,
             "telegramChatId": tg_chat_id,
@@ -422,17 +445,23 @@ async def start_channels(
 
         if tg_bot is not None:
             try:
-                proactive_chat_id = get_proactive_chat_id()
-                if proactive_enabled and proactive_chat_id:
-                    proactive.register(scheduler._scheduler, proactive_chat_id, channel="telegram")
-                elif proactive_enabled:
-                    def _on_tg_chat_learned(cid: int) -> None:
-                        proactive.register(scheduler._scheduler, cid, channel="telegram")
-                    tg_bot._on_chat_id_learned = _on_tg_chat_learned
-                    logger.warning(
-                        "[HerAndHim] Proactive messaging enabled for Telegram but no chat_id yet; "
-                        "will auto-register on first inbound message."
-                    )
+                if proactive_enabled and config.proactive_channel_allowed("telegram"):
+                    proactive_chat_id = get_proactive_chat_id()
+                    if proactive_chat_id:
+                        proactive.register(scheduler._scheduler, proactive_chat_id, channel="telegram")
+                        tg_bot._on_chat_id_learned = None
+                    else:
+                        def _on_tg_chat_learned(cid: int) -> None:
+                            if config.get_bool("proactive", "enabled", default=True) and config.proactive_channel_allowed("telegram"):
+                                proactive.register(scheduler._scheduler, cid, channel="telegram")
+                        tg_bot._on_chat_id_learned = _on_tg_chat_learned
+                        logger.warning(
+                            "[HerAndHim] Proactive messaging enabled for Telegram but no chat_id yet; "
+                            "will auto-register on first inbound message."
+                        )
+                else:
+                    proactive.unregister(scheduler._scheduler, channel="telegram")
+                    tg_bot._on_chat_id_learned = None
             except Exception as exc:
                 logger.warning("[HerAndHim] Telegram proactive messaging setup failed: %s", exc)
 
@@ -462,17 +491,23 @@ async def start_channels(
 
         if line_bot is not None:
             try:
-                line_uid = get_proactive_line_user_id()
-                if proactive_enabled and line_uid:
-                    proactive.register(scheduler._scheduler, line_uid, channel="line")
-                elif proactive_enabled:
-                    def _on_line_uid_learned(uid: str) -> None:
-                        proactive.register(scheduler._scheduler, uid, channel="line")
-                    line_bot._on_user_id_learned = _on_line_uid_learned
-                    logger.info(
-                        "[HerAndHim] Proactive messaging enabled for LINE; waiting for first inbound "
-                        "message to capture userId."
-                    )
+                if proactive_enabled and config.proactive_channel_allowed("line"):
+                    line_uid = get_proactive_line_user_id()
+                    if line_uid:
+                        proactive.register(scheduler._scheduler, line_uid, channel="line")
+                        line_bot._on_user_id_learned = None
+                    else:
+                        def _on_line_uid_learned(uid: str) -> None:
+                            if config.get_bool("proactive", "enabled", default=True) and config.proactive_channel_allowed("line"):
+                                proactive.register(scheduler._scheduler, uid, channel="line")
+                        line_bot._on_user_id_learned = _on_line_uid_learned
+                        logger.info(
+                            "[HerAndHim] Proactive messaging enabled for LINE; waiting for first inbound "
+                            "message to capture userId."
+                        )
+                else:
+                    proactive.unregister(scheduler._scheduler, channel="line")
+                    line_bot._on_user_id_learned = None
             except Exception as exc:
                 logger.warning("[HerAndHim] LINE proactive messaging setup failed: %s", exc)
 

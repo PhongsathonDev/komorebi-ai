@@ -188,6 +188,49 @@ class TestPhase5SanctumAndIdentityContracts(unittest.TestCase, _IsolatedWebMixin
         self.assertTrue(body["lifeStatus"]["has_plan"])
         self.assertIn("นั่งวาดรูปอยู่คาเฟ่", body["tagline"])
 
+    def test_sanctum_status_separates_presence_label_and_truncates_long_tagline(self) -> None:
+        """/api/sanctum/status keeps concise presenceLabel separate from long activity text."""
+        long_activity = "นอนเล่นโทรศัพท์บนเตียง พิมพ์คุยเรื่องสัพเพเหระและอ้อนคุณแฟนก่อนนอนยาวๆ"
+        plan_free = life_sim.parse_llm_plan_output(
+            json.dumps({
+                "mood": "สบายๆ",
+                "slots": [
+                    {"start": "00:00", "end": "23:59", "activity": long_activity, "availability": "free"},
+                ],
+            }),
+            date_str=datetime.now().date().isoformat(),
+        )
+        life_sim.save_structured_plan(plan_free, lang="th")
+
+        with TestClient(create_app(None, host="127.0.0.1")) as client:
+            offline_body = client.get("/api/sanctum/status").json()
+            self.assertEqual(offline_body["presenceLabel"], "Resting")
+            self.assertEqual(offline_body["lifeStatus"]["activity"], long_activity)
+            self.assertTrue(offline_body["tagline"].endswith("…"))
+            self.assertLessEqual(len(offline_body["tagline"]), 48)
+
+            idle_ts = datetime.now(timezone.utc) - timedelta(minutes=15)
+            with patch("herandhim.web.sanctum_api._fetch_last_message_at", return_value=idle_ts):
+                idle_body = client.get("/api/sanctum/status").json()
+            self.assertEqual(idle_body["status"], "idle")
+            self.assertEqual(idle_body["presenceLabel"], "Thinking of you")
+            self.assertEqual(idle_body["tagline"], "Thinking of you")
+
+            plan_busy = life_sim.parse_llm_plan_output(
+                json.dumps({
+                    "mood": "โฟกัส",
+                    "slots": [
+                        {"start": "00:00", "end": "23:59", "activity": long_activity, "availability": "busy"},
+                    ],
+                }),
+                date_str=datetime.now().date().isoformat(),
+            )
+            life_sim.save_structured_plan(plan_busy, lang="th")
+            busy_body = client.get("/api/sanctum/status").json()
+            self.assertEqual(busy_body["presenceLabel"], "Busy")
+            self.assertTrue(busy_body["tagline"].endswith("…"))
+            self.assertLessEqual(len(busy_body["tagline"]), 48)
+
     def test_sanctum_photos_preserves_caption_pinned_and_supports_pin_toggle(self) -> None:
         """BUG-025: /api/sanctum/photos preserves PhotoAlbum caption and pinned state."""
         album = PhotoAlbum()
@@ -303,6 +346,12 @@ class TestPhase5DashboardHtmlContracts(unittest.TestCase):
 
         # 5. Onboarding skip triggers wizard; Getting Started completion prevents TG modal spam
         self.assertIn("herandhim_getting_started_done", html)
+
+        # 6. Today presence and live activity are separated cleanly
+        self.assertIn('id="today-activity"', html)
+        self.assertIn('id="today-presence-dot"', html)
+        self.assertIn("d.presenceLabel", html)
+        self.assertNotIn("`${line} · ${ls.activity}`", html)
 
 
 if __name__ == "__main__":

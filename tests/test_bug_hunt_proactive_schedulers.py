@@ -131,14 +131,13 @@ def test_selfie_scheduler_enforces_hard_gates_and_two_slot_line_quota(isolated_h
         asyncio.run(ss._fire(now=datetime(2026, 12, 16, 14, 0)))
         assert mock_take.call_count == 0
 
-    # 4. End focus + consume 1 of 2 LINE push slots -> remaining=1 should NOT crash or drop after spending Seedream
+    # 4. End focus + consume 1 of 2 LINE push slots -> remaining=1 still fits photo+caption in 1 Push API call
     CoExperienceStore().end_session("line:Uselfie", now=datetime(2026, 12, 16, 14, 5))
-    quota.consume(1)  # only 1 push slot left; send_photo with caption needs 2 -> must send image without caption or skip safely without losing photo
+    quota.consume(1)  # 1 push call left; photo + caption share 1 Push API call
     with patch("herandhim.scheduler.selfie_task.take_selfie", return_value=fake_res) as mock_take:
         asyncio.run(ss._fire(now=datetime(2026, 12, 16, 15, 0)))
         assert mock_take.call_count == 1
-    # Must pass empty caption when only 1 push slot remains so send_photo fits within 1 push
-    assert bot.send_photo.await_args.kwargs.get("caption", "") == ""
+    assert bot.send_photo.await_args.kwargs.get("caption", "") == "morning selfie"
 
 
 def test_legacy_maybe_send_wish_and_cron_run_job_respect_gates_and_quota(isolated_home: Path) -> None:

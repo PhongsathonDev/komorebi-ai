@@ -162,7 +162,7 @@ class CronScheduler:
             f"co_exp_{safe_id}",
             run_at + timedelta(seconds=1),
             pm._tick,
-            kwargs={"chat_id": chat_id, "channel": channel},
+            kwargs={"chat_id": chat_id, "channel": channel, "allow_any_channel": True},
         )
 
     # ── YAML loading ─────────────────────────────────────────────────────────

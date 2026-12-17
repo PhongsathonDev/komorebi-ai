@@ -857,6 +857,16 @@ def _validate_config_dict(cfg: dict) -> str | None:
         if "probMin" in proactive and "probMax" in proactive:
             if float(proactive["probMin"]) > float(proactive["probMax"]):
                 return "proactive.probMin must be <= proactive.probMax."
+        if "primaryChannel" in proactive and proactive["primaryChannel"] is not None:
+            if isinstance(proactive["primaryChannel"], bool):
+                return "proactive.primaryChannel must be 'all', 'telegram', or 'line'."
+            pc = str(proactive["primaryChannel"]).strip().lower()
+            if pc not in ("all", "telegram", "line"):
+                return (
+                    "proactive.primaryChannel must be 'all', 'telegram', or 'line', "
+                    f"got {proactive['primaryChannel']!r}."
+                )
+            proactive["primaryChannel"] = pc
 
     selfie = cfg.get("selfie")
     if isinstance(selfie, dict):

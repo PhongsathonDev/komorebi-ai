@@ -444,14 +444,14 @@ def _build_prompt(
         hint = _TIME_HINTS_TH[slot]
         parts = [
             f"ตอนนี้เป็น{weekday} เวลา {time_str} — {hint}",
-            "เธออยากทักแชทหาแฟนก่อนเพื่อชวนคุย",
+            "เธออยากทักแชทหาอีกฝ่ายก่อนเพื่อชวนคุย",
         ]
         if sentiment_instruction:
             parts.append(sentiment_instruction)
         if extra_block:
             parts.append(extra_block)
         parts.append(
-            "พิมพ์ให้เหมือนแชท LINE/แชทจริงกับแฟน: ย่อหน้าละประมาณ 15–80 ตัวอักษร "
+            "พิมพ์ให้เหมือนแชท LINE/แชทจริง: ย่อหน้าละประมาณ 15–80 ตัวอักษร "
             "สูงสุด 2–3 ย่อหน้า เว้นบรรทัดคั่นระหว่างฟอง "
             "ส่งเฉพาะเนื้อหาข้อความเลย ห้ามใส่คำนำ คำอธิบาย หรือเครื่องหมายคำพูด"
         )
@@ -461,7 +461,7 @@ def _build_prompt(
     hint = _TIME_HINTS_EN[slot]
     parts = [
         f"It's {weekday} {time_str} — {hint}.",
-        "You want to text your partner first to start a conversation.",
+        "You want to text them first to start a conversation.",
     ]
     if sentiment_instruction:
         parts.append(sentiment_instruction)
@@ -1226,6 +1226,7 @@ class ProactiveMessenger:
         channel: str = "telegram",
         *,
         now: datetime | None = None,
+        allow_any_channel: bool = False,
     ) -> None:
         """Called every 5 minutes by APScheduler via Unified Hard Gates + D-Reflection."""
         if channel in self._running_channels or (channel == "telegram" and self._running_tick):
@@ -1236,6 +1237,12 @@ class ProactiveMessenger:
             self._running_tick = True
         try:
             if not config.get_bool("proactive", "enabled", default=True):
+                return
+            if not allow_any_channel and not config.proactive_channel_allowed(channel):
+                logger.debug(
+                    "[Proactive:%s] Skipped — primaryChannel=%s",
+                    channel, config.proactive_primary_channel(),
+                )
                 return
 
             cur = now or timectx.now_in_bot_tz()
@@ -1560,6 +1567,8 @@ class ProactiveMessenger:
         self, chat_id: int | str, now: datetime, *, channel: str = "telegram",
     ) -> bool:
         """If a pending wish scores high enough, surface it through Unified Hard Gates."""
+        if not config.proactive_channel_allowed(channel):
+            return False
         if not self._can_deliver(channel):
             return False
         try:
@@ -1701,7 +1710,7 @@ class ProactiveMessenger:
             result = await loop.run_in_executor(None, lambda: take_selfie(now=cur))
             if channel == "line":
                 if self._line_bot is not None:
-                    cap = result.caption() if self._line_bot.quota.can_push(2) else ""
+                    cap = result.caption() or ""
                     await self._line_bot.send_photo(str(chat_id), result.path, caption=cap)
             elif self._telegram_bot is not None:
                 await self._telegram_bot.send_photo(
@@ -1758,6 +1767,7 @@ class ProactiveMessenger:
                 counts["telegram"] = tg_count
         return {
             "enabled": config.get_bool("proactive", "enabled", default=True),
+            "primaryChannel": config.proactive_primary_channel(),
             "maxDaily": self._max_daily(),
             "quietStart": q_start,
             "quietEnd": q_end,
@@ -1772,11 +1782,26 @@ def get_proactive_chat_id() -> int | None:
 
     Priority:
       1. proactive.chatId in config
-      2. First entry in channels.telegram.allowedUsers
+      2. channels.telegram.chatId (auto-captured on first inbound Telegram message)
+      3. First entry in channels.telegram.allowedUsers
     """
-    explicit = config.get_int("proactive", "chatId", default=0)
-    if explicit:
-        return explicit
+    raw_explicit = config.get("proactive", "chatId", default=None)
+    if raw_explicit not in (None, ""):
+        try:
+            explicit = int(raw_explicit)
+            if explicit:
+                return explicit
+        except (TypeError, ValueError):
+            pass
+
+    raw_learned = config.get("channels", "telegram", "chatId", default=None)
+    if raw_learned not in (None, ""):
+        try:
+            learned = int(raw_learned)
+            if learned:
+                return learned
+        except (TypeError, ValueError):
+            pass
 
     allowed = config.get_int_list("channels", "telegram", "allowedUsers")
     if allowed:

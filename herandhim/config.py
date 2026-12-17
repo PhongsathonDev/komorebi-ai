@@ -339,6 +339,25 @@ def proactive_d_reflection() -> bool:
     return get_bool("proactive", "dReflection", env="HERANDHIM_PROACTIVE_D_REFLECTION", default=True)
 
 
+PROACTIVE_PRIMARY_CHANNELS = ("all", "telegram", "line")
+
+
+def proactive_primary_channel() -> str:
+    """Primary channel for proactive messages & scheduled selfies: 'all' (default), 'telegram', or 'line'."""
+    val = get_str(
+        "proactive", "primaryChannel", env="HERANDHIM_PROACTIVE_PRIMARY_CHANNEL", default="all",
+    ).strip().lower()
+    return val if val in PROACTIVE_PRIMARY_CHANNELS else "all"
+
+
+def proactive_channel_allowed(channel: str) -> bool:
+    """Return True if *channel* ('telegram' or 'line') is enabled by proactive.primaryChannel."""
+    primary = proactive_primary_channel()
+    if primary == "all":
+        return True
+    return str(channel or "").strip().lower() == primary
+
+
 def voice_surprise_enabled() -> bool:
     """Whether emotional voice note surprises are enabled on special moments."""
     return get_bool("tts", "voiceSurprise", env="HERANDHIM_VOICE_SURPRISE", default=True)

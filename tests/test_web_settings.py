@@ -10,6 +10,7 @@ import pathlib
 import re
 import tempfile
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -19,7 +20,10 @@ from fastapi.testclient import TestClient
 from herandhim import config, server
 from herandhim.scheduler.overnight import JOB_ID as OVERNIGHT_JOB_ID
 from herandhim.scheduler.overnight import register_overnight_consolidation
-from herandhim.scheduler.proactive import ProactiveMessenger
+from herandhim.scheduler.proactive import (
+    ProactiveMessenger,
+    get_proactive_chat_id,
+)
 from herandhim.scheduler.selfie_task import SelfieScheduler
 from herandhim.web.app import create_app
 
@@ -178,6 +182,26 @@ class TestWebSettingsAPI(unittest.TestCase, _IsolatedHomeMixin):
             self.assertFalse(r.json().get("ok"))
 
         self.assertEqual(cfg_path.read_text(encoding="utf-8"), before)
+
+    def test_proactive_primary_channel_save_and_validation(self) -> None:
+        cfg_path = self._write_cfg({"proactive": {"enabled": True, "maxDaily": 6}})
+        with patch("herandhim.server.reload_runtime_settings", return_value={"schedulerRunning": False}), \
+             patch("herandhim.web.app._maybe_start_channels", AsyncMock(return_value=[])):
+            client = TestClient(create_app(None, host="127.0.0.1"))
+
+            for raw, expected in (("telegram", "telegram"), ("LINE", "line"), ("all", "all")):
+                r = client.post("/api/config", json={"patch": {"proactive": {"primaryChannel": raw}}})
+                self.assertEqual(r.status_code, 200, r.text)
+                saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["proactive"]["primaryChannel"], expected)
+
+            for bad in ("discord", "", True):
+                r = client.post("/api/config", json={"patch": {"proactive": {"primaryChannel": bad}}})
+                self.assertEqual(r.status_code, 400, f"Expected 400 for {bad!r}")
+                self.assertFalse(r.json().get("ok"))
+
+            saved_after = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved_after["proactive"]["primaryChannel"], "all")
 
     def test_legacy_full_config_save_still_preserves_secrets(self) -> None:
         cfg_path = self._write_cfg({
@@ -362,6 +386,99 @@ class TestSchedulerHotReload(unittest.IsolatedAsyncioTestCase, _IsolatedHomeMixi
         finally:
             sched.shutdown(wait=False)
 
+    async def test_primary_channel_filters_reload_proactive_tick_and_selfies(self) -> None:
+        self._write_cfg({
+            "persona": {"timezone": "Asia/Bangkok"},
+            "skills": {"seedream": {"apiKey": "ark-test-key-1234"}},
+            "channels": {
+                "telegram": {"chatId": 777001},
+                "line": {"userId": "Uline001"},
+            },
+            "proactive": {"enabled": True, "primaryChannel": "all", "quietStart": 0, "quietEnd": 8},
+            "selfie": {"enabled": True, "schedule": ["10:00"]},
+        })
+        self.assertEqual(get_proactive_chat_id(), 777001)
+
+        sched = AsyncIOScheduler()
+        sched.start()
+        try:
+            sm = MagicMock()
+            sm._store = None
+            sm.list_sessions.return_value = []
+            tg_bot = SimpleNamespace(_on_chat_id_learned=lambda _cid: None, send_photo=AsyncMock())
+            line_bot = SimpleNamespace(
+                _on_user_id_learned=lambda _uid: None,
+                quota=SimpleNamespace(can_push=lambda _n=1: True),
+                send_photo=AsyncMock(return_value=True),
+            )
+            pm = ProactiveMessenger(session_manager=sm, telegram_bot=tg_bot, line_bot=line_bot)
+            ss = SelfieScheduler(telegram_bot=tg_bot, scheduler=sched, line_bot=line_bot)
+
+            server._global_scheduler = sched
+            server._cron_scheduler = MagicMock()
+            server._session_manager = sm
+            server._proactive_messenger = pm
+            server._selfie_scheduler = ss
+            server._active_provider = object()
+
+            # 1. "all" registers both jobs
+            reloaded = server.reload_runtime_settings()
+            self.assertEqual(reloaded["proactivePrimaryChannel"], "all")
+            self.assertIsNotNone(sched.get_job("proactive_tick"))
+            self.assertIsNotNone(sched.get_job("proactive_tick_line"))
+            status = server.get_runtime_settings_status()
+            self.assertEqual(status["proactive"]["primaryChannel"], "all")
+            self.assertTrue(status["proactive"]["telegramConnected"])
+            self.assertTrue(status["proactive"]["lineConnected"])
+            self.assertEqual(status["proactive"]["telegramChatId"], 777001)
+            self.assertEqual(status["proactive"]["lineUserId"], "Uline001")
+
+            # 2. "telegram" keeps only proactive_tick and clears LINE learned callback
+            self._write_cfg({
+                "persona": {"timezone": "Asia/Bangkok"},
+                "skills": {"seedream": {"apiKey": "ark-test-key-1234"}},
+                "channels": {"telegram": {"chatId": 777001}, "line": {"userId": "Uline001"}},
+                "proactive": {"enabled": True, "primaryChannel": "telegram", "quietStart": 0, "quietEnd": 8},
+                "selfie": {"enabled": True, "schedule": ["10:00"]},
+            })
+            reloaded_tg = server.reload_runtime_settings()
+            self.assertEqual(reloaded_tg["proactivePrimaryChannel"], "telegram")
+            self.assertIsNotNone(sched.get_job("proactive_tick"))
+            self.assertIsNone(sched.get_job("proactive_tick_line"))
+            self.assertIsNone(line_bot._on_user_id_learned)
+
+            # 3. "line" keeps only proactive_tick_line and clears Telegram learned callback
+            self._write_cfg({
+                "persona": {"timezone": "Asia/Bangkok"},
+                "skills": {"seedream": {"apiKey": "ark-test-key-1234"}},
+                "channels": {"telegram": {"chatId": 777001}, "line": {"userId": "Uline001"}},
+                "proactive": {"enabled": True, "primaryChannel": "line", "quietStart": 0, "quietEnd": 8},
+                "selfie": {"enabled": True, "schedule": ["10:00"]},
+            })
+            reloaded_line = server.reload_runtime_settings()
+            self.assertEqual(reloaded_line["proactivePrimaryChannel"], "line")
+            self.assertIsNone(sched.get_job("proactive_tick"))
+            self.assertIsNotNone(sched.get_job("proactive_tick_line"))
+            self.assertIsNone(tg_bot._on_chat_id_learned)
+
+            # _tick skips disallowed channel, unless allow_any_channel=True (e.g. co-experience check-in)
+            await pm._tick(777001, channel="telegram")
+            sm.get.assert_not_called()
+            with patch.object(pm, "_collect_candidates", return_value=[]) as mock_collect:
+                await pm._tick(777001, channel="telegram", allow_any_channel=True)
+                mock_collect.assert_called_once()
+
+            # SelfieScheduler._fire delivers only to LINE when primaryChannel="line"
+            fake_img = self._home / "selfie.jpg"
+            fake_img.write_bytes(b"JPG")
+            fake_res = SimpleNamespace(path=str(fake_img), caption=lambda: "hi")
+            with patch("herandhim.scheduler.selfie_task.take_selfie", return_value=fake_res):
+                await ss._fire(now=datetime(2026, 12, 16, 12, 0))
+            tg_bot.send_photo.assert_not_awaited()
+            line_bot.send_photo.assert_awaited_once()
+        finally:
+            sched.shutdown(wait=False)
+
 
 class TestDashboardSettingsUI(unittest.TestCase):
     def test_settings_panels_and_dashboard_invariants(self) -> None:
@@ -377,6 +494,8 @@ class TestDashboardSettingsUI(unittest.TestCase):
             "cfg-adv",
             "selectProactivePreset",
             "cfg-proactive-enabled",
+            "cfg-proactive-primaryChannel",
+            "selectProactiveChannel",
             "cfg-proactive-maxDaily",
             "cfg-proactive-quietStart",
             "cfg-proactive-quietEnd",

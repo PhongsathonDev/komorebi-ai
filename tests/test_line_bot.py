@@ -243,7 +243,7 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
             [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}],
         )
         self.assertTrue(ok)
-        self.assertEqual(quota.status()["used"], 2)
+        self.assertEqual(quota.status()["used"], 1)
         self.assertTrue(any(u.endswith("/message/push") for u, _ in calls))
         await client.aclose()
 
@@ -621,7 +621,7 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={})
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
-        quota = LinePushQuota(path=self.home / "context" / "pq.json", monthly_cap=3)
+        quota = LinePushQuota(path=self.home / "context" / "pq.json", monthly_cap=2)
         bot = LineBot(
             session_manager=self.sm,
             channel_secret="sec",
@@ -640,7 +640,7 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(quota.status()["used"], 1)
         self.assertEqual(proactive._today_counts.get("line"), 1)
 
-        # 2. Selfie with caption consumes 2 push message slots (image + caption text)
+        # 2. Selfie with caption consumes 1 push API call (image + caption share 1 call)
         fake_img = self.home / "selfie.jpg"
         fake_img.write_bytes(b"JPGDATA")
         fake_result = MagicMock()
@@ -649,7 +649,7 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
 
         cfg_file = self.home / "herandhim.json"
         cfg_file.write_text(
-            json.dumps({"proactive": {"lineUserId": "Upro"}, "channels": {"line": {"monthlyPushCap": 3}}}),
+            json.dumps({"proactive": {"lineUserId": "Upro"}, "channels": {"line": {"monthlyPushCap": 2}}}),
             encoding="utf-8",
         )
         config.load(str(cfg_file), force=True)
@@ -658,7 +658,7 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
         with patch("herandhim.scheduler.selfie_task.take_selfie", return_value=fake_result) as mock_selfie:
             await selfie_sched._fire(now=t_afternoon)
             self.assertEqual(mock_selfie.call_count, 1)
-        self.assertEqual(quota.status()["used"], 3)
+        self.assertEqual(quota.status()["used"], 2)
 
         # 3. Exhausted quota -> neither proactive nor selfie triggers LLM/image generation
         prev_calls = len(self.agents["line:Upro"].received_inputs)
@@ -669,6 +669,183 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
             await selfie_sched._fire(now=t_afternoon)
             self.assertEqual(mock_selfie_blocked.call_count, 0)
 
+        await client.aclose()
+
+    async def test_push_messages_counts_one_quota_per_api_call(self) -> None:
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+        quota = LinePushQuota(path=self.home / "context" / "q_one_per_call.json", monthly_cap=5)
+        bot = LineBot(
+            session_manager=self.sm,
+            channel_secret="sec",
+            channel_access_token="tok",
+            public_base_url="https://demo.trycloudflare.com",
+            http_client=client,
+            quota=quota,
+        )
+
+        ok_text = await bot.push_messages(
+            "U1",
+            [
+                {"type": "text", "text": "หนึ่ง"},
+                {"type": "text", "text": "สอง"},
+                {"type": "text", "text": "สาม"},
+            ],
+        )
+        self.assertTrue(ok_text)
+        self.assertEqual(quota.status()["used"], 1)
+
+        img = self.home / "photo.jpg"
+        img.write_bytes(b"JPGDATA")
+        ok_photo = await bot.send_photo("U1", str(img), caption="รูปจ้า")
+        self.assertTrue(ok_photo)
+        self.assertEqual(quota.status()["used"], 2)
+        await client.aclose()
+
+    async def test_realistic_mode_falls_back_to_free_reply_when_quota_exhausted(self) -> None:
+        calls: list[tuple[str, dict]] = []
+
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            calls.append((str(request.url), json.loads(request.content.decode("utf-8"))))
+            return httpx.Response(200, json={})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+        quota = LinePushQuota(path=self.home / "context" / "q_exhausted.json", monthly_cap=1)
+        quota.consume(1)  # 0 remaining
+
+        bot = LineBot(
+            session_manager=self.sm,
+            channel_secret="sec",
+            channel_access_token="tok",
+            burst_mode="realistic",
+            http_client=client,
+            quota=quota,
+        )
+        agent = self.sm.get_or_create("line:Uexhaust")
+        agent.reply_text = "ฟองหนึ่ง\n\nฟองสอง\n\nฟองสาม"
+
+        with (
+            patch("herandhim.channels.line_bot.reply_delay", return_value=0.0),
+            patch("herandhim.channels.line_bot.estimate_typing_seconds", return_value=0.0),
+            patch("herandhim.channels.line_bot.pick_line_sticker", return_value=None),
+        ):
+            await bot.handle_webhook_payload({
+                "events": [{
+                    "type": "message",
+                    "replyToken": "rt-free-1",
+                    "source": {"type": "user", "userId": "Uexhaust"},
+                    "message": {"id": "m1", "type": "text", "text": "ทัก"},
+                }]
+            })
+
+        reply_calls = [c for c in calls if c[0].endswith("/message/reply")]
+        push_calls = [c for c in calls if c[0].endswith("/message/push")]
+        self.assertEqual(len(reply_calls), 1)
+        self.assertEqual(len(push_calls), 0)
+        self.assertEqual(reply_calls[0][1]["replyToken"], "rt-free-1")
+        self.assertEqual(
+            [m["text"] for m in reply_calls[0][1]["messages"]],
+            ["ฟองหนึ่ง", "ฟองสอง", "ฟองสาม"],
+        )
+        self.assertEqual(quota.status()["used"], 1)
+        await client.aclose()
+
+    async def test_realistic_mode_falls_back_to_free_reply_when_quota_partially_insufficient(self) -> None:
+        calls: list[tuple[str, dict]] = []
+
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            calls.append((str(request.url), json.loads(request.content.decode("utf-8"))))
+            return httpx.Response(200, json={})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+        quota = LinePushQuota(path=self.home / "context" / "q_partial.json", monthly_cap=2)
+        quota.consume(1)  # 1 remaining, 3-bubble reply needs 2 subsequent pushes
+
+        bot = LineBot(
+            session_manager=self.sm,
+            channel_secret="sec",
+            channel_access_token="tok",
+            burst_mode="realistic",
+            http_client=client,
+            quota=quota,
+        )
+        agent = self.sm.get_or_create("line:Upartial")
+        agent.reply_text = "ฟองหนึ่ง\n\nฟองสอง\n\nฟองสาม"
+
+        with (
+            patch("herandhim.channels.line_bot.reply_delay", return_value=0.0),
+            patch("herandhim.channels.line_bot.estimate_typing_seconds", return_value=0.0),
+            patch("herandhim.channels.line_bot.pick_line_sticker", return_value=None),
+        ):
+            await bot.handle_webhook_payload({
+                "events": [{
+                    "type": "message",
+                    "replyToken": "rt-free-2",
+                    "source": {"type": "user", "userId": "Upartial"},
+                    "message": {"id": "m2", "type": "text", "text": "ทัก"},
+                }]
+            })
+
+        reply_calls = [c for c in calls if c[0].endswith("/message/reply")]
+        push_calls = [c for c in calls if c[0].endswith("/message/push")]
+        self.assertEqual(len(reply_calls), 1)
+        self.assertEqual(len(push_calls), 0)
+        self.assertEqual(reply_calls[0][1]["replyToken"], "rt-free-2")
+        self.assertEqual(
+            [m["text"] for m in reply_calls[0][1]["messages"]],
+            ["ฟองหนึ่ง", "ฟองสอง", "ฟองสาม"],
+        )
+        self.assertEqual(quota.status()["used"], 1)
+        await client.aclose()
+
+    async def test_realistic_mode_expired_token_and_low_quota_bundles_into_one_push(self) -> None:
+        calls: list[tuple[str, dict]] = []
+
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            body = json.loads(request.content.decode("utf-8"))
+            calls.append((url, body))
+            if url.endswith("/message/reply"):
+                return httpx.Response(400, json={"message": "Invalid reply token"})
+            return httpx.Response(200, json={})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+        quota = LinePushQuota(path=self.home / "context" / "q_bundle.json", monthly_cap=1)
+
+        bot = LineBot(
+            session_manager=self.sm,
+            channel_secret="sec",
+            channel_access_token="tok",
+            burst_mode="realistic",
+            http_client=client,
+            quota=quota,
+        )
+        agent = self.sm.get_or_create("line:Ubundle")
+        agent.reply_text = "ฟองหนึ่ง\n\nฟองสอง\n\nฟองสาม"
+
+        with (
+            patch("herandhim.channels.line_bot.reply_delay", return_value=0.0),
+            patch("herandhim.channels.line_bot.estimate_typing_seconds", return_value=0.0),
+            patch("herandhim.channels.line_bot.pick_line_sticker", return_value=None),
+        ):
+            await bot.handle_webhook_payload({
+                "events": [{
+                    "type": "message",
+                    "replyToken": "rt-expired",
+                    "source": {"type": "user", "userId": "Ubundle"},
+                    "message": {"id": "m3", "type": "text", "text": "ทัก"},
+                }]
+            })
+
+        push_calls = [c for c in calls if c[0].endswith("/message/push")]
+        self.assertEqual(len(push_calls), 1)
+        self.assertEqual(
+            [m["text"] for m in push_calls[0][1]["messages"]],
+            ["ฟองหนึ่ง", "ฟองสอง", "ฟองสาม"],
+        )
+        self.assertEqual(quota.status()["used"], 1)
         await client.aclose()
 
 

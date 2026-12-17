@@ -425,11 +425,11 @@ class LineBot:
             return False
 
     async def push_messages(self, to: str, messages: list[dict[str, Any]]) -> bool:
-        """Send up to 5 message objects using LINE Push API, respecting push quota."""
+        """Send up to 5 message objects in 1 LINE Push API call (consumes 1 push quota)."""
         if not to or not messages:
             return False
         batch = messages[:LINE_MAX_MESSAGES_PER_CALL]
-        if not self.quota.can_push(len(batch)):
+        if not self.quota.can_push(1):
             st = self.quota.status()
             logger.warning(
                 "[LINE] Monthly push quota reached (%s/%s in %s) — skipping push.",
@@ -444,7 +444,7 @@ class LineBot:
                 json={"to": to, "messages": batch},
             )
             if 200 <= resp.status_code < 300:
-                self.quota.consume(len(batch))
+                self.quota.consume(1)
                 return True
             logger.warning("[LINE] Push API failed (%s): %s", resp.status_code, resp.text[:200])
             return False
@@ -662,6 +662,21 @@ class LineBot:
                     await self._handle_message_event(event)
             except Exception:
                 logger.exception("[LINE] Error handling webhook event type=%s", ev_type)
+
+    @staticmethod
+    def _cap_line_messages(
+        msg_objs: list[dict[str, Any]],
+        *,
+        max_total: int = LINE_MAX_MESSAGES_PER_CALL,
+    ) -> list[dict[str, Any]]:
+        """Keep all text + at most 1 sticker within LINE's per-call message limit."""
+        if len(msg_objs) <= max_total:
+            return list(msg_objs)
+        text_parts = [m["text"] for m in msg_objs if m.get("type") == "text"]
+        sticker_msgs = [m for m in msg_objs if m.get("type") == "sticker"][:1]
+        max_text = max(1, max_total - len(sticker_msgs))
+        balanced = balance_line_bubbles(text_parts, max_bubbles=max_text)
+        return [{"type": "text", "text": p} for p in balanced] + sticker_msgs
 
     async def _send_reply_or_push(
         self, target_id: str, reply_token: str | None, messages: list[dict[str, Any]],
@@ -1412,26 +1427,30 @@ class LineBot:
                 msg_objs.append(sticker)
 
         if is_companion and self._burst_mode == "realistic" and len(msg_objs) > 1:
-            replied_first = False
-            if reply_token and self.quota.can_push(len(msg_objs) - 1):
-                replied_first = await self.reply_messages(reply_token, [msg_objs[0]])
-            if replied_first:
-                for nxt in msg_objs[1:]:
-                    nxt_len = len(str(nxt.get("text") or "")) if nxt.get("type") == "text" else 12
-                    if source_type == "user" and user_id:
-                        asyncio.create_task(
-                            self.show_loading_animation(
-                                user_id, seconds=line_loading_seconds(nxt_len),
+            if reply_token:
+                if self.quota.can_push(len(msg_objs) - 1):
+                    replied_first = await self.reply_messages(reply_token, [msg_objs[0]])
+                    if replied_first:
+                        for nxt in msg_objs[1:]:
+                            nxt_len = len(str(nxt.get("text") or "")) if nxt.get("type") == "text" else 12
+                            if source_type == "user" and user_id:
+                                asyncio.create_task(
+                                    self.show_loading_animation(
+                                        user_id, seconds=line_loading_seconds(nxt_len),
+                                    )
+                                )
+                            await asyncio.sleep(
+                                estimate_typing_seconds(str(nxt.get("text") or "ok"), pace_multiplier=pace_mult)
                             )
-                        )
-                    await asyncio.sleep(
-                        estimate_typing_seconds(str(nxt.get("text") or "ok"), pace_multiplier=pace_mult)
-                    )
-                    await self.push_messages(target_id, [nxt])
-                return
+                            await self.push_messages(target_id, [nxt])
+                        return
+                else:
+                    bundled = self._cap_line_messages(msg_objs)
+                    if await self.reply_messages(reply_token, bundled):
+                        return
 
             # Reply token absent/expired: only push sequentially if full burst fits quota;
-            # otherwise collapse text into 1 bubble so nothing is dropped mid-sentence.
+            # otherwise bundle all bubbles into one Push API call (1 quota) so nothing is dropped.
             if self.quota.can_push(len(msg_objs)):
                 sent_first = await self.push_messages(target_id, [msg_objs[0]])
                 if sent_first:
@@ -1449,12 +1468,8 @@ class LineBot:
                         await self.push_messages(target_id, [nxt])
                 return
 
-            text_parts = [m["text"] for m in msg_objs if m.get("type") == "text"]
-            sticker_msgs = [m for m in msg_objs if m.get("type") == "sticker"]
-            collapsed = [{"type": "text", "text": p} for p in balance_line_bubbles(text_parts, max_bubbles=1)]
-            if sticker_msgs and self.quota.can_push(len(collapsed) + 1):
-                collapsed.append(sticker_msgs[0])
-            await self.push_messages(target_id, collapsed)
+            bundled = self._cap_line_messages(msg_objs)
+            await self.push_messages(target_id, bundled)
             return
 
         if is_companion and len(msg_objs) > 4:

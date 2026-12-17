@@ -196,13 +196,13 @@
     }
     input[type="range"].brand-range { accent-color: #f3a0b6; }
 
-    .freq-card {
+    .freq-card, .channel-card {
       text-align: left; padding: .75rem .9rem; border-radius: .85rem;
       background: rgba(255,255,255,.025); border: 1px solid rgba(255,255,255,.08);
       transition: all .15s ease; cursor: pointer;
     }
-    .freq-card:hover { background: rgba(255,255,255,.05); border-color: rgba(255,255,255,.16); }
-    .freq-card.active {
+    .freq-card:hover, .channel-card:hover { background: rgba(255,255,255,.05); border-color: rgba(255,255,255,.16); }
+    .freq-card.active, .channel-card.active {
       background: rgba(243,160,182,.13); border-color: rgba(243,160,182,.55);
       box-shadow: 0 0 22px -6px rgba(243,160,182,.45);
     }
@@ -273,7 +273,7 @@
             <div class="orb w-8 h-8 shrink-0"></div>
             <div class="min-w-0">
               <div id="sidebar-companion-name" class="text-[.9rem] font-medium text-white truncate">Your companion</div>
-              <div class="text-[.7rem] text-brand-300 flex items-center gap-1.5"><span id="brand-status-dot" class="w-1.5 h-1.5 rounded-full shrink-0 bg-brand-400"></span><span id="brand-status-text">close &amp; present</span></div>
+              <div class="text-[.7rem] text-brand-300 flex items-center gap-1.5"><span id="brand-status-dot" class="w-1.5 h-1.5 rounded-full shrink-0 bg-brand-400"></span><span id="brand-status-text" class="truncate">close &amp; present</span></div>
             </div>
           </div>
         </div>
@@ -316,11 +316,12 @@
               <div class="orb w-12 h-12 shrink-0"></div>
               <div class="flex-1 min-w-0">
                 <div id="today-companion-name" class="font-display text-[1.4rem] text-white leading-none">Your companion</div>
-                <div class="text-[.78rem] text-brand-300 flex items-center gap-1.5 mt-1.5">
-                  <span class="w-1.5 h-1.5 rounded-full bg-brand-400 pulse-dot"></span>
+                <div class="text-[.78rem] text-brand-300 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-1.5">
+                  <span id="today-presence-dot" class="w-1.5 h-1.5 rounded-full shrink-0 bg-brand-400 pulse-dot"></span>
                   <span id="today-presence">here with you</span>
                   <span id="today-remember-count" class="text-gray-500"></span>
                 </div>
+                <div id="today-activity" class="hidden text-[.76rem] text-gray-400 mt-1 truncate"></div>
               </div>
             </div>
             <div id="today-prompt" class="rounded-2xl bg-white/[.03] border border-white/5 px-4 py-3 text-[.93rem] text-gray-200 leading-relaxed mb-3">Hey — I'm here whenever you want to talk.</div>
@@ -554,6 +555,26 @@
                   <input id="cfg-proactive-enabled" type="checkbox" onchange="markSettingsDirty()">
                   <span class="toggle-track"><span class="toggle-thumb"></span></span>
                 </label>
+              </div>
+
+              <div>
+                <label class="block text-xs text-gray-400 mb-2">Primary channel to reach out on</label>
+                <input id="cfg-proactive-primaryChannel" type="hidden" value="all">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <button type="button" data-channel="all" onclick="selectProactiveChannel('all')" class="channel-card">
+                    <div class="text-sm font-medium text-white">All connected</div>
+                    <div class="text-[.72rem] text-gray-400 mt-0.5">Telegram &amp; LINE · Default</div>
+                  </button>
+                  <button type="button" data-channel="telegram" onclick="selectProactiveChannel('telegram')" class="channel-card">
+                    <div class="text-sm font-medium text-white">Telegram</div>
+                    <div class="text-[.72rem] text-gray-400 mt-0.5">Reach out on Telegram only</div>
+                  </button>
+                  <button type="button" data-channel="line" onclick="selectProactiveChannel('line')" class="channel-card">
+                    <div class="text-sm font-medium text-white">LINE</div>
+                    <div class="text-[.72rem] text-gray-400 mt-0.5">Reach out on LINE only</div>
+                  </button>
+                </div>
+                <p id="cfg-proactive-channel-hint" class="text-[.6875rem] text-gray-500 mt-1.5">Applies to proactive check-ins and scheduled selfies.</p>
               </div>
 
               <div>
@@ -1946,12 +1967,30 @@ async function refreshTodayPresence() {
     const r = await fetch('/api/sanctum/status', { credentials: 'include' });
     if (!r.ok) return;
     const d = await r.json();
-    let line = d.tagline || 'here with you';
-    const ls = d.lifeStatus || {};
-    if (ls.has_plan && ls.activity && !line.includes(ls.activity)) {
-      line = `${line} · ${ls.activity}`;
+    const dot = document.getElementById('today-presence-dot');
+    if (dot) {
+      const dotClasses = {
+        online:  'bg-emerald-400 pulse-dot',
+        idle:    'bg-amber-400',
+        offline: 'bg-gray-500',
+      };
+      dot.className = 'w-1.5 h-1.5 rounded-full shrink-0 ' + (dotClasses[d.status] || 'bg-gray-500');
     }
-    setText('today-presence', line);
+    setText('today-presence', d.presenceLabel || d.tagline || 'here with you');
+    const actEl = document.getElementById('today-activity');
+    if (actEl) {
+      const ls = d.lifeStatus || {};
+      const act = (ls.has_plan && ls.activity) ? String(ls.activity).trim() : '';
+      if (act) {
+        actEl.textContent = act;
+        actEl.title = act;
+        actEl.classList.remove('hidden');
+      } else {
+        actEl.textContent = '';
+        actEl.removeAttribute('title');
+        actEl.classList.add('hidden');
+      }
+    }
   } catch (_) {}
 }
 
@@ -2091,6 +2130,7 @@ async function refreshBrandStatus() {
     };
     dot.className = 'w-1.5 h-1.5 rounded-full shrink-0 ' + (colorMap[d.status] || ['bg-gray-500']).join(' ');
     txt.textContent = d.tagline || '—';
+    txt.title = d.tagline || '';
   } catch (_) {}
 }
 
@@ -4021,13 +4061,26 @@ function renderSettingsRuntime() {
     items.push(pill('bg-amber-400', 'Background timer standby (starts when Telegram/LINE connects)'));
   } else {
     const proOn = !!pro.enabled;
-    const jobCount = (pro.telegramJobActive ? 1 : 0) + (pro.lineJobActive ? 1 : 0);
+    const activeNames = [];
+    if (pro.telegramJobActive) activeNames.push('Telegram');
+    if (pro.lineJobActive) activeNames.push('LINE');
     if (!proOn) {
       items.push(pill('bg-gray-500', 'Check-ins: Off'));
-    } else if (jobCount > 0) {
-      items.push(pill('bg-emerald-400', `Check-ins: Active (${jobCount} channel${jobCount > 1 ? 's' : ''})`));
+    } else if (activeNames.length > 0) {
+      items.push(pill('bg-emerald-400', `Check-ins: Active (${activeNames.join(' & ')})`));
     } else {
-      items.push(pill('bg-amber-400', 'Check-ins: Waiting for first chat'));
+      const pc = pro.primaryChannel || 'all';
+      let waitLabel = 'Check-ins: Waiting for first chat';
+      if (pc === 'telegram') {
+        waitLabel = pro.telegramConnected === false
+          ? 'Check-ins: Telegram not connected'
+          : 'Check-ins: Waiting for first Telegram chat';
+      } else if (pc === 'line') {
+        waitLabel = pro.lineConnected === false
+          ? 'Check-ins: LINE not connected'
+          : 'Check-ins: Waiting for first LINE chat';
+      }
+      items.push(pill('bg-amber-400', waitLabel));
     }
   }
 
@@ -4063,6 +4116,8 @@ function renderSettingsRuntime() {
   if (lineHint) {
     lineHint.textContent = pro.lineUserId ? `Detected LINE User ID: ${pro.lineUserId}` : 'No LINE User ID captured yet.';
   }
+  const chEl = document.getElementById('cfg-proactive-primaryChannel');
+  _updateProactiveChannelHint((chEl && chEl.value) || pro.primaryChannel || 'all');
 }
 
 function syncSecretFieldUI(secretPath, inputId, badgeId, clearBtnId) {
@@ -4148,7 +4203,7 @@ function removeSelfieSlot(slot) {
 }
 
 function _highlightFreqCards(matched) {
-  document.querySelectorAll('.freq-card').forEach(btn => {
+  document.querySelectorAll('.freq-card[data-preset]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.preset === matched);
   });
 }
@@ -4161,6 +4216,43 @@ function selectProactivePreset(preset) {
   }
   _highlightFreqCards(preset);
   markSettingsDirty(true);
+}
+
+function _updateProactiveChannelHint(channel) {
+  const hint = document.getElementById('cfg-proactive-channel-hint');
+  if (!hint) return;
+  const pro = (_cfgRuntime && _cfgRuntime.proactive) || {};
+  const ch = channel === 'telegram' || channel === 'line' ? channel : 'all';
+  if (ch === 'telegram') {
+    if (pro.telegramConnected === false) {
+      hint.textContent = 'Telegram is not connected yet — add your bot token in Integrations first.';
+    } else if (pro.telegramChatId) {
+      hint.textContent = `Proactive check-ins and scheduled selfies will go to Telegram only (Chat ID: ${pro.telegramChatId}).`;
+    } else {
+      hint.textContent = 'Proactive check-ins and scheduled selfies will go to Telegram only after your first message to the bot.';
+    }
+  } else if (ch === 'line') {
+    if (pro.lineConnected === false) {
+      hint.textContent = 'LINE is not connected yet — configure LINE Messaging API in Integrations first.';
+    } else if (pro.lineUserId) {
+      hint.textContent = `Proactive check-ins and scheduled selfies will go to LINE only (User ID: ${pro.lineUserId}).`;
+    } else {
+      hint.textContent = 'Proactive check-ins and scheduled selfies will go to LINE only after your first message to the OA.';
+    }
+  } else {
+    hint.textContent = 'Applies to proactive check-ins and scheduled selfies across all connected channels.';
+  }
+}
+
+function selectProactiveChannel(channel, fromRender = false) {
+  const normalized = (channel === 'telegram' || channel === 'line') ? channel : 'all';
+  const input = document.getElementById('cfg-proactive-primaryChannel');
+  if (input) input.value = normalized;
+  document.querySelectorAll('.channel-card[data-channel]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.channel === normalized);
+  });
+  _updateProactiveChannelHint(normalized);
+  if (!fromRender) markSettingsDirty(true);
 }
 
 function onProactiveProbInput(fromRender = false) {
@@ -4246,6 +4338,7 @@ function renderSettingsForm() {
 
   // Proactive
   setChk('cfg-proactive-enabled', _cfgGet(c, 'proactive', 'enabled') !== false);
+  selectProactiveChannel(_cfgGet(c, 'proactive', 'primaryChannel') || 'all', true);
   setChk('cfg-proactive-dReflection', _cfgGet(c, 'proactive', 'dReflection') !== false);
   setVal('cfg-proactive-maxDaily', _cfgGet(c, 'proactive', 'maxDaily') ?? 6);
   setVal('cfg-proactive-quietStart', String(_cfgGet(c, 'proactive', 'quietStart') ?? 0));
@@ -4425,6 +4518,7 @@ async function saveAppSettings() {
   const patch = {
     proactive: {
       enabled: document.getElementById('cfg-proactive-enabled').checked,
+      primaryChannel: (document.getElementById('cfg-proactive-primaryChannel') || {}).value || 'all',
       dReflection: document.getElementById('cfg-proactive-dReflection')?.checked !== false,
       maxDaily: _reqInt('cfg-proactive-maxDaily', 6),
       quietStart: _reqInt('cfg-proactive-quietStart', 0),

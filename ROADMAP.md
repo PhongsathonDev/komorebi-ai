@@ -253,3 +253,10 @@
   * **Thought-of-You:** นำความชอบผู้ใช้จาก `MEMORY.md` และ `Attunement (7.1)` ไปค้นหาข่าว/เพลง/ร้านอาหาร/หัวข้อที่น่าสนใจ แล้วส่งเข้าคิว Proactive (`6.3`)
   * **Emotional Voice Surprise & Thai TTS:** อัปเกรด `tts.py` ให้รองรับเสียงภาษาไทยธรรมชาติ และเลือกส่งเป็น **Voice Note เซอร์ไพรส์สั้นๆ** ในจังหวะพิเศษ (คืนที่ผู้ใช้เหนื่อยหนัก, วันเกิด, วันครบรอบ) แทนข้อความธรรมดา
   * ไฟล์ที่เกี่ยวข้อง: `herandhim/core/tts.py`, `herandhim/scheduler/proactive.py`, `herandhim/channels/line_bot.py`, `herandhim/core/agent.py`
+
+---
+
+## Phase 9: เก็บงานความสมจริงและอุดช่องโหว่จากการคุย LINE จริง (Realism Polish & Gap Fixes) 👉 ดูไฟล์ `ROADMAP_REALISM.md`
+
+> แยกแผนรายละเอียดและ Prompt สั่งงานรายเฟส (`9.1`–`9.5`) ไว้ในไฟล์ [`ROADMAP_REALISM.md`](./ROADMAP_REALISM.md) เพื่อไม่ให้ไฟล์นี้ยาวเกินเพดานการอ่านครั้งเดียวของ AI Agent ในแชทใหม่
+

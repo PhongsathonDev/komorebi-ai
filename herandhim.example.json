@@ -192,6 +192,7 @@
   },
   "proactive": {
     "enabled": true,
+    "primaryChannel": "all",
     "chatId": null,
     "maxDaily": 6,
     "quietStart": 0,

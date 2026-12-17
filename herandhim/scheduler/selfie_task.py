@@ -143,11 +143,11 @@ class SelfieScheduler:
         )
 
         tg_chat_id = 0
-        if self._tg is not None:
+        if self._tg is not None and config.proactive_channel_allowed("telegram"):
             tg_chat_id = config.get_int("selfie", "chatId") or get_proactive_chat_id() or 0
 
         line_user_id: str | None = None
-        if self._line is not None and self._line.quota.can_push(1):
+        if self._line is not None and config.proactive_channel_allowed("line") and self._line.quota.can_push(1):
             line_user_id = (
                 config.get_str("selfie", "lineUserId", default="").strip()
                 or get_proactive_line_user_id()
@@ -240,8 +240,7 @@ class SelfieScheduler:
 
         if self._line is not None and line_user_id:
             try:
-                raw_cap = result.caption()
-                cap = raw_cap if (raw_cap and self._line.quota.can_push(2)) else ""
+                cap = result.caption() or ""
                 ok = await self._line.send_photo(line_user_id, result.path, caption=cap)
                 if ok:
                     sent_any = True

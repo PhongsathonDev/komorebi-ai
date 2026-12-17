@@ -201,6 +201,44 @@ class TestLifeSimAndNaturalness61(_TempHomeMixin, unittest.TestCase):
         self.assertIn("เมย์", prompt_sent)
         self.assertTrue(MiniArcStore().list_open(owner="companion"))
 
+    def test_planner_enforces_pre_dating_stage_and_marks_partner_plan_stale(self) -> None:
+        from herandhim.core.memory.emotional_graph import RelationshipStore
+
+        self._write_cfg({"agent": {"language": "th"}, "relationship": {"startMode": "just_met"}})
+        RelationshipStore(str(self.root / "context" / "affect"), start_mode="just_met").reset_for_start_mode("just_met")
+
+        payload = json.dumps({
+            "mood": "ชิลๆ",
+            "slots": [
+                {"start": "00:00", "end": "23:59", "activity": "อ่านหนังสือและจิบชาเขียว", "availability": "free"},
+            ],
+        }, ensure_ascii=False)
+        prov = _mock_provider(payload)
+        with patch("herandhim.scheduler.planner._fetch_weather_brief", return_value="อากาศแจ่มใส 29°C"):
+            asyncio.run(planner.generate_daily_plan(prov))
+
+        prompt_sent = prov.chat.call_args[0][0][0]["content"]
+        self.assertIn("ยังไม่ได้เป็นแฟนกัน", prompt_sent)
+        saved = json.loads(life_sim.plan_json_path().read_text(encoding="utf-8"))
+        self.assertEqual(saved["relationship_stage"], "just_met")
+        self.assertFalse(planner.plan_is_stale())
+
+        # A legacy/contaminated plan mentioning "คุณแฟน" while still just_met must be marked stale
+        bad_plan = life_sim.parse_llm_plan_output(
+            json.dumps({
+                "slots": [
+                    {"start": "00:00", "end": "23:59", "activity": "นอนเล่นโทรศัพท์และอ้อนคุณแฟนก่อนนอน", "availability": "free"},
+                ],
+            }, ensure_ascii=False),
+            date_str=datetime.now().date().isoformat(),
+        )
+        life_sim.save_structured_plan(bad_plan, lang="th")
+        self.assertTrue(planner.plan_is_stale())
+
+        # Once confirmed dating, the same plan is valid and not treated as stale
+        RelationshipStore(str(self.root / "context" / "affect")).confirm_dating()
+        self.assertFalse(planner.plan_is_stale())
+
     def test_line_bot_busy_mode_queues_delayed_callback(self) -> None:
         self._write_cfg({"channels": {"line": {"channelSecret": "sec", "channelAccessToken": "tok"}}})
         sm = SessionManager(

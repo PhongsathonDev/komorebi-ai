@@ -124,6 +124,41 @@ class TestThaiLocalization(unittest.TestCase):
             self.assertIn("ภาษาไทย", persona_text)
             self.assertIn("ต้น", persona_text)
 
+    def test_thai_soul_and_persona_respect_just_met_start_mode(self):
+        from herandhim import onboard
+
+        choices = {
+            "userLanguage": "th",
+            "userName": "เปเปอร์",
+            "userCountry": "TH",
+            "companionName": "ชิโอริ",
+            "companionGender": "female",
+            "companionCountry": "TH",
+            "companionRegion": "Bangkok",
+            "companionOccupation": "designer",
+            "archetype": "playful",
+            "dynamic": "romance",
+            "tone": "sweet",
+            "stress": "listen",
+            "deepTalk": "everyday",
+            "traits": ["affectionate", "playful"],
+            "relationshipStartMode": "just_met",
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            onboard._generate_soul_file(choices, tmpdir)
+            onboard._generate_persona_file(choices, tmpdir)
+
+            with open(os.path.join(tmpdir, "soul", "SOUL.md"), "r", encoding="utf-8") as f:
+                soul_text = f.read()
+            with open(os.path.join(tmpdir, "persona", "persona.md"), "r", encoding="utf-8") as f:
+                persona_text = f.read()
+
+            self.assertNotIn("แฟนสาว", soul_text)
+            self.assertNotIn("แฟนสาว", persona_text)
+            self.assertNotIn("ติดแฟน", persona_text)
+            self.assertIn("หญิงสาว", soul_text)
+            self.assertIn("หญิงสาว", persona_text)
+
     def test_lang_and_proactive_thai(self):
         from herandhim.core import lang
         from herandhim.scheduler import proactive

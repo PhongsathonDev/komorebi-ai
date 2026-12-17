@@ -23,6 +23,7 @@ import random
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
+from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -454,6 +455,98 @@ def _plan_json_path() -> str:
     return os.path.join(str(config.HERANDHIM_HOME), "context", "calendar", "today_plan.json")
 
 
+_PRE_DATING_FORBIDDEN_TERMS: tuple[str, ...] = (
+    "แฟน",
+    "ที่รัก",
+    "boyfriend",
+    "girlfriend",
+    "my partner",
+    "男朋友",
+    "女朋友",
+    "恋人",
+)
+
+
+def _get_relationship_stage() -> tuple[str, bool]:
+    """Return ``(stage, dating_confirmed)`` from RelationshipStore with config fallback."""
+    try:
+        from ..core.memory.emotional_graph import RelationshipStore
+
+        prog = RelationshipStore().get_progression_state()
+        stage = str(prog.get("stage") or "just_met")
+        return stage, bool(prog.get("dating_confirmed"))
+    except Exception:
+        mode = config.relationship_start_mode()
+        return mode, mode == "dating"
+
+
+def _plan_violates_pre_dating(slots: list[dict[str, Any]]) -> bool:
+    """Return True if any slot assumes an official romantic partner relationship."""
+    for item in slots:
+        if not isinstance(item, dict):
+            continue
+        act = str(item.get("activity") or item.get("desc") or "").lower()
+        if any(term in act for term in _PRE_DATING_FORBIDDEN_TERMS):
+            return True
+    return False
+
+
+def _build_relationship_stage_rule(stage: str, lang_code: str) -> str:
+    """Return explicit relationship-stage constraints for daily schedule generation."""
+    if stage == "just_met":
+        if lang_code == "zh":
+            return (
+                "## 当前关系阶段约束（极其重要）\n"
+                "- 你们现在只是「刚认识」的状态，**还不是男女朋友/恋人**。\n"
+                "- 规划自己的独立日常生活，**严禁**在任何时间段出现“男朋友”“女朋友”“恋人”“向对象撒娇”“粘着对象”等情侣前提的描述。"
+            )
+        if lang_code == "th":
+            return (
+                "## สถานะความสัมพันธ์ตอนนี้ (สำคัญมาก!!)\n"
+                "- ตอนนี้เธอและอีกฝ่าย **เพิ่งรู้จักกัน (ยังไม่ได้เป็นแฟนกัน)**\n"
+                "- วางแผนชีวิตประจำวันของตัวเธอเองแบบเป็นอิสระ **ห้าม**เขียนคำว่า \"แฟน\", \"คุณแฟน\", \"ที่รัก\", \"อ้อนแฟน\" หรือสมมติว่าคบเป็นแฟนกันแล้วในช่องกิจกรรมเด็ดขาด"
+            )
+        return (
+            "## Current Relationship Stage Constraint (CRITICAL)\n"
+            "- Right now you and the user have **JUST MET (NOT dating yet)**.\n"
+            "- Plan your own independent daily life; **DO NOT** include \"boyfriend\", \"girlfriend\", \"partner\", \"lover\", or clingy/romantic partner activities in any slot."
+        )
+
+    if stage == "getting_close":
+        if lang_code == "zh":
+            return (
+                "## 当前关系阶段约束（极其重要）\n"
+                "- 你们现在处于「互相了解/暧昧期」，**还没有正式确定男女朋友关系**。\n"
+                "- 以自己的生活日常为主，**不要**在日程里把对方称为“男朋友”“女朋友”或“对象”。"
+            )
+        if lang_code == "th":
+            return (
+                "## สถานะความสัมพันธ์ตอนนี้ (สำคัญมาก!!)\n"
+                "- ตอนนี้อยู่ในช่วง **กำลังทำความรู้จัก / คนคุย (ยังไม่ได้ตกลงเป็นแฟนกัน)**\n"
+                "- โฟกัสกับชีวิตประจำวันของตัวเธอเอง **ห้าม**เรียกอีกฝ่ายว่า \"แฟน\" / \"คุณแฟน\" หรือเขียนว่า \"อ้อนแฟน\" ในตารางกิจกรรม"
+            )
+        return (
+            "## Current Relationship Stage Constraint (CRITICAL)\n"
+            "- Right now you are **GETTING CLOSE (NOT officially dating yet)**.\n"
+            "- Focus on your own daily routine; **DO NOT** refer to them as \"boyfriend\", \"girlfriend\", or \"partner\" in schedule slots."
+        )
+
+    if lang_code == "zh":
+        return (
+            "## 当前关系阶段\n"
+            "- 你们已经是恋人关系，可以偶尔穿插自然想念或发消息的日常，但仍要保留完整的个人生活安排。"
+        )
+    if lang_code == "th":
+        return (
+            "## สถานะความสัมพันธ์ตอนนี้\n"
+            "- ตอนนี้เป็นแฟนกันแล้ว สามารถแทรกโมเมนต์คิดถึงหรือทักแชทหาแฟนตามธรรมชาติได้บ้าง โดยยังคงตารางชีวิตของตัวเองให้ครบถ้วน"
+        )
+    return (
+        "## Current Relationship Stage\n"
+        "- You are officially dating; occasional natural texting or thinking-of-them moments are fine alongside a full personal day."
+    )
+
+
 def plan_is_stale() -> bool:
     """Return True if today's plan (json or md) is missing, corrupt, or from a past day.
 
@@ -471,6 +564,9 @@ def plan_is_stale() -> bool:
             try:
                 raw = json.loads(open(jp, "r", encoding="utf-8").read())
                 if isinstance(raw, dict) and isinstance(raw.get("slots"), list) and len(raw["slots"]) > 0:
+                    _, dating_confirmed = _get_relationship_stage()
+                    if not dating_confirmed and _plan_violates_pre_dating(raw["slots"]):
+                        return True
                     return False
             except (OSError, json.JSONDecodeError, ValueError):
                 pass
@@ -628,9 +724,15 @@ def _maybe_distill_relationship(provider: LLMProvider, now: datetime,
         neg = sum(1 for e in recent if e.get("sentiment") == "negative")
         tone = f"(last 30 days: {pos} warm moments, {neg} rough ones)"
     from ..core import lang as _lang
+    _, dating_confirmed = _get_relationship_stage()
+    distill_subject = (
+        "distilling a couple's relationship"
+        if dating_confirmed
+        else "distilling the growing connection between two people getting to know each other (not officially dating yet)"
+    )
     lang_name = "中文" if is_zh else ("ภาษาไทย (Thai)" if _lang.is_thai() else "English")
     prompt = (
-        f"You are distilling a couple's relationship from the companion's own "
+        f"You are {distill_subject} from the companion's own "
         f"memory notes. Write in {lang_name}, in second person addressed to HER "
         f"(the companion), max 180 words, as a markdown section titled "
         f"'## Us — how we've grown'. Cover ONLY what's actually evidenced in "
@@ -782,6 +884,9 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
             f"\n## Ongoing Multi-Day Personal Mini-Arcs (continue naturally today)\n{mini_arcs_block}\n"
         )
 
+    rel_stage, _dating_confirmed = _get_relationship_stage()
+    rel_stage_rule = _build_relationship_stage_rule(rel_stage, lang_code)
+
     if is_zh:
         prompt = f"""你要为自己规划今天一整天的日程。你就是下面这个角色，请完全代入。
 这份日程用于系统实时查询你当下「在做什么、在哪里、方不方便回复」。
@@ -802,6 +907,7 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
 - {weather}
 - 今天的精神状态：{mood}
 {realtime_block}
+{rel_stage_rule}
 
 ## 输出格式要求（严格输出 JSON 对象，不要 markdown 解释）
 请从 07:00 到次日 00:30 规划至少 24 个连贯时间段（覆盖清醒到睡觉），时间顺序递增：
@@ -852,6 +958,8 @@ async def generate_daily_plan(provider: LLMProvider) -> None:
 2. วันจันทร์-ศุกร์ให้มีจังหวะงานตรงกับอาชีพในโปรไฟล์ ส่วนเสาร์-อาทิตย์ให้ตื่นสายและชิลขึ้น
 3. ถักทอตัวละครรอง (Side-Cast) และเรื่องราวต่อเนื่อง (Mini-Arcs) ด้านบนให้ดำเนินต่อในวันนี้ด้วย
 
+{rel_stage_rule}
+
 ## รูปแบบผลลัพธ์ (ตอบเป็น JSON Object เท่านั้น ห้ามมีคำอธิบายอื่น)
 สร้างอย่างน้อย 24 ช่วงเวลาเรียงตามเวลาจริงตั้งแต่ 07:00 จนถึงช่วงนอน (~00:30):
 {{
@@ -895,6 +1003,7 @@ This structured schedule powers live status checks ("what am I doing right now, 
 - {weather}
 - Today's mood: {mood}
 {realtime_block}
+{rel_stage_rule}
 
 ## Requirements
 - Create at least 24 chronological slots covering 07:00 through sleep (~00:30), with concrete sensory/daily details matching your job, city, weather, side-cast characters, and ongoing mini-arcs.
@@ -931,6 +1040,7 @@ Allowed `availability` values ONLY:
             mood=mood,
             weather=weather,
             holiday=holiday_info,
+            relationship_stage=rel_stage,
         )
         jp, mp = _life_sim.save_structured_plan(plan, lang=lang_code)
 
