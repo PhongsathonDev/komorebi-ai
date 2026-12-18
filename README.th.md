@@ -11,12 +11,12 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <b>ภาษาไทย</b> · <a href="ROADMAP.md">Roadmap (Phases 1–8 ✅)</a>
+  <a href="README.md">English</a> · <b>ภาษาไทย</b> · <a href="docs/plans/ROADMAP.md">Roadmap (Phases 1–8 ✅)</a>
 </p>
 
 ---
 
-> **ต่อยอดจากโปรเจกต์ [HerAndHim](https://github.com/ericwang915/HerAndHim) (AGPL-3.0):** Komorebi AI เก็บข้อมูลแชท ความทรงจำ และรูปภาพไว้บนเครื่องของคุณ 100% (ใช้ API key ของคุณเอง หรือรัน Local LLM ผ่าน Ollama / LM Studio) และพัฒนาต่อยอดครบทั้ง **8 Phases** ใน [`ROADMAP.md`](ROADMAP.md) เพื่อให้คุยภาษาไทยและใช้ผ่าน **LINE** ได้ลื่นเหมือนคุยกับคนจริง
+> **ต่อยอดจากโปรเจกต์ [HerAndHim](https://github.com/ericwang915/HerAndHim) (AGPL-3.0):** Komorebi AI เก็บข้อมูลแชท ความทรงจำ และรูปภาพไว้บนเครื่องของคุณ 100% (ใช้ API key ของคุณเอง หรือรัน Local LLM ผ่าน Ollama / LM Studio) และพัฒนาต่อยอดครบทั้ง **8 Phases** ใน [`docs/plans/ROADMAP.md`](docs/plans/ROADMAP.md) เพื่อให้คุยภาษาไทยและใช้ผ่าน **LINE** ได้ลื่นเหมือนคุยกับคนจริง
 
 ---
 

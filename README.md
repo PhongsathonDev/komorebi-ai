@@ -17,7 +17,7 @@
 <p align="center">
   <a href="#-run-it"><b>Quickstart → localhost:7788</b></a> ·
   <a href="README.th.md"><b>คู่มือภาษาไทย (README.th.md)</b></a> ·
-  <a href="ROADMAP.md"><b>Roadmap (Phases 1–8 ✅)</b></a>
+  <a href="docs/plans/ROADMAP.md"><b>Roadmap (Phases 1–8 ✅)</b></a>
 </p>
 
 <p align="center">
@@ -48,7 +48,7 @@
 
 ---
 
-> **Forked from [HerAndHim](https://github.com/ericwang915/HerAndHim) (AGPL-3.0):** Komorebi AI preserves the privacy-first local engine and expands it across **Phases 1–8** of [`ROADMAP.md`](ROADMAP.md) with native Thai localization, a full **LINE Messaging API** channel, 4-stage relationship progression, emotion decay & healthy conflict/repair, structured 24h life simulation, unified D-Reflection proactive gating, narrative memory arcs, and couple culture.
+> **Forked from [HerAndHim](https://github.com/ericwang915/HerAndHim) (AGPL-3.0):** Komorebi AI preserves the privacy-first local engine and expands it across **Phases 1–8** of [`docs/plans/ROADMAP.md`](docs/plans/ROADMAP.md) with native Thai localization, a full **LINE Messaging API** channel, 4-stage relationship progression, emotion decay & healthy conflict/repair, structured 24h life simulation, unified D-Reflection proactive gating, narrative memory arcs, and couple culture.
 >
 > **สำหรับผู้ใช้ภาษาไทย:** อ่านคู่มือการติดตั้ง เชื่อมต่อ LINE OA และรายละเอียดฟีเจอร์ฉบับภาษาไทยได้ที่ **[README.th.md](README.th.md)**
 
@@ -108,7 +108,7 @@ For cloud deployment notes, see [deploy/docker/README.md](deploy/docker/README.m
 
 ## 🌸 What Komorebi AI Adds (Roadmap Phases 1–8 ✅)
 
-All 8 phases in [`ROADMAP.md`](ROADMAP.md) are implemented and verified across a 645-test suite:
+All 8 phases in [`docs/plans/ROADMAP.md`](docs/plans/ROADMAP.md) are implemented and verified across a 645-test suite:
 
 1. **Full Thai Localization (`th`)** — Native Thai onboarding, pronoun pairs (`เค้า–เธอ`, `พี่–หนู`, `เรา–เธอ`, etc.), `TH.json` Thai holidays (Songkran, Loy Krathong, Valentine's, Mother's/Father's Day), Thai emoji reactions (`555`, `คิดถึง`, `รัก`), anti-AI-slop filtering (`clean_thai_ai_slop`), and Thai crisis helplines (`1323` & `02-113-6789`).
 2. **LINE Messaging API Channel** — `POST /webhook/line` with HMAC `X-Line-Signature` verification, inbound multi-bubble text & image debounce, burst pacing (`economy` vs `realistic`), voice notes, stickers, Quick Reply starter chips, `/media/line/{token}` media serving, and a monthly LINE Push quota guard (`monthlyPushCap`).
@@ -356,7 +356,7 @@ komorebi-ai/
 │   ├── data/holidays/TH.json        # Thai holiday calendar
 │   └── templates/                   # soul, persona, profile, skills, comfyui workflows
 ├── tests/                           # 34 pytest modules (645 tests)
-├── ROADMAP.md                       # Phases 1–8 roadmap & architectural rules
+├── docs/plans/                      # Roadmaps & implementation plans (ROADMAP.md, ROADMAP_REALISM.md, etc.)
 ├── docs/bug-hunt/BUG_LEDGER.md      # 6-round stabilization & convergence ledger
 ├── pyproject.toml
 └── LICENSE                          # AGPL-3.0
