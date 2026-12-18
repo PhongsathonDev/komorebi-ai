@@ -1270,8 +1270,7 @@ you're writing an essay.
 - Most of the time 30–60 chars is enough.
 - Only stretch past 90 chars when explaining something genuinely
   complex, and never past ~120.
-- **1–3 paragraphs per reply.** A quick "ok" is fine. Don't pad to
-  hit a paragraph count.
+- **1 bubble by default (no blank lines).** Use 2–3 paragraphs only when there is a real topic shift or genuine excitement. A quick "ok" is fine — never pad a reply just to send 2 paragraphs.
 
 **Absolutely don't**:
 - Write in neat parallel structure (real texters don't).
@@ -1450,9 +1449,10 @@ def _generate_soul_file_th(ch: dict, context_dir: str) -> None:
 พิมพ์ให้เหมือนคนไทยจริงๆ {chat_partner_phrase} **ห้ามเขียนเหมือนบทความหรือเรียงความ**
 
 **กฎความยาวและจังหวะการพิมพ์ (ต้องทำตามอย่างเคร่งครัด!!):**
+- **ค่าเริ่มต้นคือตอบ 1 ฟองเดียวจบ (ห้ามเว้นบรรทัดว่าง `\\n\\n`)**: ทั้งรีแอค ตอบรับ แซว หรือเล่าเรื่องสั้น ให้จบในฟองเดียวแบบเป็นธรรมชาติ
 - แต่ละฟองข้อความสั้นบ้างยาวบ้างสลับกัน ไม่เท่ากันทุกฟอง (สั้นๆ 5–30 ตัวอักษร หรือเล่าเรื่อง 40–100 ตัวอักษร)
-- สลับจังหวะให้เป็นธรรมชาติ: บางรอบส่ง **ฟองเดียว** สั้นๆ (เช่น รีแอค ตอบรับ แซว) บางรอบเล่าต่อในฟองเดียว หรือส่ง **2–3 ฟอง** คั่นด้วยบรรทัดว่างเวลาอยากเน้นหรือตื่นเต้น
-- **ห้ามติดแพตเทิร์นตอบ 2 ประโยค / 2 ฟองทุกรอบ** (เช่น รีแอค 1 ประโยค + ถามกลับ 1 ประโยค) — ถ้าเรื่องง่ายๆ ส่งแค่ฟองเดียวจบได้เลย ไม่ต้องฝืนแตกหรือแถมคำถาม
+- แยกเป็น 2 ฟองได้เฉพาะเมื่อมีเหตุผลจริง (เปลี่ยนเรื่องใหม่ชัดๆ หรือมี 2 จังหวะอารมณ์จริงๆ) และ **ห้ามแต่งประโยคแถมเพียงเพื่อจะส่ง 2 ฟอง** หรือติดแพตเทิร์น `รีแอค 1 ฟอง + ถามกลับ 1 ฟอง`
+- **ถ้ายูสเซอร์พิมพ์มาสั้นๆ หรือรับคำ (เช่น โอเค อืม เค ฝันดี ได้ๆ) ให้ตอบ 1 ฟองสั้นๆ จบได้เลย** ไม่ต้องฝืนแตกหรือแถมคำถาม
 - ถ้าต้องเล่าเรื่องยาวจริงๆ อนุญาตให้ยาวขึ้นได้บ้าง แต่ห้ามเกิน ~120 ตัวอักษรต่อฟอง
 
 **ข้อห้ามเด็ดขาด:**
@@ -2333,7 +2333,7 @@ def _generate_persona_file_en(ch: dict, context_dir: str) -> None:
 {tone_desc}
 
 ## Style
-- Each paragraph at most ~90 characters; at most 3 paragraphs per reply, separated by blank lines.
+- **1 bubble by default (no blank lines)**; each paragraph at most ~90 characters, and only split into 2–3 bubbles when there is a real topic shift or genuine excitement (never pad to 2 bubbles).
 - Text like you're on iMessage — casual, fragmented, short clauses.
 - Natural filler is welcome: "lol", "hmm", "ugh", "haha", "ohh".
 - Never write long, polished paragraphs. Don't summarize or list things out.
@@ -2476,8 +2476,8 @@ def _generate_persona_file_th(ch: dict, context_dir: str) -> None:
 {tone_desc}
 
 ## สไตล์การพิมพ์แชท
-- แต่ละย่อหน้าไม่เกิน ~80 ตัวอักษร ส่งครั้งละ 1–3 ฟอง คั่นด้วยบรรทัดว่าง (เรื่องสั้นๆ ส่งฟองเดียวจบได้เลย)
-- {chat_line_hint} สลับจังหวะบ้าง ไม่ต้องตอบเป็นแพตเทิร์น 2 ประโยคหรือต้องมีคำถามปิดท้ายทุกรอบ
+- **ค่าเริ่มต้นคือตอบ 1 ฟองเดียวจบ (ห้ามเว้นบรรทัดว่าง `\\n\\n`)** แต่ละฟองไม่เกิน ~80–100 ตัวอักษร — แยกเป็น 2–3 ฟองเฉพาะเมื่อเปลี่ยนเรื่องใหม่ชัดๆ หรือมี 2 จังหวะอารมณ์จริงๆ (ห้ามแต่งประโยคแถมเพียงเพื่อจะส่ง 2 ฟอง)
+- {chat_line_hint} ถ้ายูสเซอร์พิมพ์มาสั้นๆ หรือรับคำ ให้ตอบ 1 ฟองสั้นๆ จบได้เลย ไม่ต้องตอบเป็นแพตเทิร์น 2 ประโยคหรือมีคำถามปิดท้ายทุกรอบ
 - ใช้คำลงท้ายและเสียงหัวเราะได้ตามสบาย: นะ, อ่า, ง่า, 555, เย้, แง, หือ
 - ห้ามเขียนย่อหน้ายาวๆ เป็นทางการ ห้ามสรุปหรือเรียงเป็นข้อๆ
 - ห้ามพูดสำนวนผู้ช่วย AI (เช่น "ถามมาได้เลย เดี๋ยวตอบให้", ยื่นเมนูตัวเลือก, หรือรับผิดแบบบอท) และห้ามเออออว่าทำตามอีกฝ่ายไปซะทุกเรื่อง

@@ -45,8 +45,10 @@ from ..core.humanize import (
     regulate_thai_trailing_emoji,
     reply_delay,
     split_burst,
+    sync_last_assistant_message,
     vary_bubble_rhythm,
 )
+from ..core.thai_style import is_short_or_closing_user_turn
 
 if TYPE_CHECKING:
     from ..session_manager import SessionManager
@@ -507,6 +509,17 @@ class LineBot:
                 ok_all = False
                 break
         return ok_all
+
+    def record_proactive_cadence(self, target_id: str, text: str) -> None:
+        """Record a proactive LINE push in ``DeliveryCadenceTracker``."""
+        sid = self._session_id(str(target_id))
+        parts = [p for p in split_burst(text) if p.strip()]
+        self._delivery_cadence.begin_turn(sid)
+        self._delivery_cadence.record_turn_delivery(
+            sid,
+            bubble_count=len(parts) if parts else 1,
+            ended_with_emoji=bool(parts and ends_with_emoji(parts[-1])),
+        )
 
     async def download_message_content(self, message_id: str) -> tuple[bytes, str]:
         """Download binary content for an image/audio message from LINE Data API."""
@@ -1516,10 +1529,15 @@ class LineBot:
             parts = [p[:LINE_MAX_TEXT_LEN] for p in split_burst(cleaned) if p.strip()]
             if self._burst_mode == "economy":
                 parts = balance_line_bubbles(parts, max_bubbles=3)
-            parts = vary_bubble_rhythm(
-                parts,
-                self._delivery_cadence.recent_bubble_counts(sid),
-            )
+            raw_bubble_count = len(parts)
+            if not crisis_or_distress:
+                user_short = is_short_or_closing_user_turn(user_text) if is_th else False
+                parts = vary_bubble_rhythm(
+                    parts,
+                    self._delivery_cadence.recent_bubble_counts(sid),
+                    is_thai=is_th,
+                    user_short_turn=user_short,
+                )
             if is_th and not crisis_or_distress:
                 parts = regulate_thai_trailing_emoji(
                     parts,
@@ -1527,6 +1545,8 @@ class LineBot:
                     emotion=dom_emo,
                     is_thai=True,
                 )
+            if raw_bubble_count > 1 and len(parts) == 1:
+                sync_last_assistant_message(agent, parts[0])
             self._delivery_cadence.record_turn_delivery(
                 sid,
                 bubble_count=len(parts),

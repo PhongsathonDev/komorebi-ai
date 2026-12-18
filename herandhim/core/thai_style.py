@@ -197,12 +197,25 @@ def ends_with_question(text: str) -> bool:
     return bool(_THAI_Q_PARTICLES_RE.search(trimmed))
 
 
-def count_consecutive_assistant_questions(
+_SHORT_OR_CLOSING_RE = re.compile(
+    r"^(?:"
+    r"โอเค+ค*|เค+ค*|อืม+ม*|อือ+อ*|ครับ+บ*|ค่ะ+|คะ+|จ้า+|จ้ะ+|"
+    r"ได้(?:เลย|ๆ+)?|รับทราบ|เข้าใจ(?:แล้ว)?|ไม่เป็นไร(?:เลย)?|"
+    r"ฝันดี(?:น้า*|นะ(?:คะ|ครับ)?)?|กู๊ดไนท์|นอน(?:ก่อน)?(?:นะ|ละ)|ไปนอน(?:ก่อน)?(?:นะ|ละ)?|"
+    r"บาย+|บ๊ายบาย|หายแล้ว(?:ๆ+)?|นั้นสิ(?:นะ)?|นั่นสิ(?:นะ)?|จริงด้วย|ขอบใจ(?:นะ)?|ขอบคุณ(?:นะ)?|"
+    r"ok(?:ay)?|k+|gn|good\s*night|goodnight|bye+|hmm+|yep|yeah|gotcha"
+    r")(?:[\s!！\.。~～ๆ💕❤️🌙💤😊👍]+.*)?$",
+    re.IGNORECASE,
+)
+
+
+def _recent_assistant_texts(
     messages: list[dict[str, Any]],
-    *,
-    window: int = 4,
-) -> int:
-    """Count trailing consecutive assistant turns that ended with a question."""
+    window: int,
+) -> list[str]:
+    """Collect up to *window* latest non-empty assistant texts (excluding tool calls)."""
+    if window <= 0:
+        return []
     assistant_texts: list[str] = []
     for msg in reversed(messages):
         if msg.get("role") == "assistant" and not msg.get("tool_calls"):
@@ -211,6 +224,22 @@ def count_consecutive_assistant_questions(
                 assistant_texts.append(txt)
                 if len(assistant_texts) >= window:
                     break
+    return assistant_texts
+
+
+def _is_multi_bubble_text(text: str) -> bool:
+    """Return True when *text* splits into >= 2 non-empty paragraphs on blank lines."""
+    parts = [p.strip() for p in (text or "").split("\n\n") if p.strip()]
+    return len(parts) >= 2
+
+
+def count_consecutive_assistant_questions(
+    messages: list[dict[str, Any]],
+    *,
+    window: int = 4,
+) -> int:
+    """Count trailing consecutive assistant turns that ended with a question."""
+    assistant_texts = _recent_assistant_texts(messages, window)
     count = 0
     for txt in assistant_texts:
         if ends_with_question(txt):
@@ -225,17 +254,38 @@ def count_recent_care_nagging(
     window: int = 6,
 ) -> int:
     """Count recent assistant turns (within *window*) containing mom-mode health nagging."""
-    if window <= 0:
-        return 0
-    assistant_texts: list[str] = []
-    for msg in reversed(messages):
-        if msg.get("role") == "assistant" and not msg.get("tool_calls"):
-            txt = _extract_text(msg.get("content"))
-            if txt.strip():
-                assistant_texts.append(txt)
-                if len(assistant_texts) >= window:
-                    break
+    assistant_texts = _recent_assistant_texts(messages, window)
     return sum(1 for txt in assistant_texts if _CARE_NAGGING_RE.search(txt))
+
+
+def count_recent_multi_bubble_turns(
+    messages: list[dict[str, Any]],
+    window: int = 5,
+) -> tuple[int, int]:
+    """Return ``(consecutive_multi, multi_in_window)`` across recent assistant turns."""
+    assistant_texts = _recent_assistant_texts(messages, window)
+    if not assistant_texts:
+        return 0, 0
+    flags = [_is_multi_bubble_text(txt) for txt in assistant_texts]
+    consecutive = 0
+    for is_multi in flags:
+        if is_multi:
+            consecutive += 1
+        else:
+            break
+    return consecutive, sum(1 for is_multi in flags if is_multi)
+
+
+def is_short_or_closing_user_turn(user_text: str) -> bool:
+    """Return True when the user's message is short (<= 25 chars) or a closing/ack turn."""
+    cleaned = re.sub(r"\s+", " ", (user_text or "").strip())
+    if not cleaned:
+        return False
+    if len(cleaned) <= 25:
+        return True
+    if len(cleaned) <= 45 and "?" not in cleaned and "？" not in cleaned and not ends_with_question(cleaned):
+        return bool(_SHORT_OR_CLOSING_RE.match(cleaned))
+    return False
 
 
 def build_thai_rhythm_directive(
@@ -246,6 +296,10 @@ def build_thai_rhythm_directive(
     companion_country: str = "",
     companion_region: str = "",
     local_hour: int | None = None,
+    consecutive_multi_bubbles: int = 0,
+    recent_multi_bubble_count: int = 0,
+    force_single_bubble: bool = False,
+    user_text: str = "",
 ) -> str:
     """Return the volatile prompt guidance for natural Thai mobile chat."""
     cc = (companion_country or "").strip().upper()
@@ -260,13 +314,30 @@ def build_thai_rhythm_directive(
     lines = [
         "\n## จังหวะแชทภาษาไทยธรรมชาติ (ห้ามติดสำนวน AI)",
         "- พิมพ์เหมือนคนคุยกันใน LINE/แชทมือถือจริงๆ: สั้น เป็นกันเอง จังหวะธรรมชาติ ไม่ใช้อัฒภาคหรือขีดยาว `—`",
-        "- ห้ามติดแพตเทิร์นตอบ 2 ประโยค / 2 ฟองทุกรอบ (เช่น ประโยครีแอค 1 + ประโยคคำถาม 1) — สลับจังหวะบ้าง: บางรอบส่งฟองเดียวสั้นๆ บางรอบเล่าในฟองเดียว หรือส่ง 2–3 ฟองเวลาตื่นเต้น/งอน",
+        "- ค่าเริ่มต้นคือตอบ **1 ฟองเดียวจบ (ห้ามเว้นบรรทัดว่าง)** ห้ามติดแพตเทิร์นตอบ 2 ประโยค / 2 ฟองทุกรอบ (เช่น ประโยครีแอค 1 + ประโยคคำถาม 1) — แยก 2–3 ฟองเฉพาะตอนเปลี่ยนเรื่องชัดๆ หรือตื่นเต้น/งอนจริงๆ",
         "- ห้ามทวนประโยคแบบนักจิตบำบัด (เช่น \"เข้าใจเลยนะที่เรื่อง...ทำให้เธอรู้สึก...\") ให้รีแอคตรงๆ แบบคนสนิทแทน",
         "- ห้ามใช้สำนวนแปลจีน/อังกฤษ (เช่น \"ดื่มน้ำอุ่นเยอะๆ นะ\", \"ฉันอยู่ตรงนี้เพื่อคุณเสมอ\", \"หากมีอะไรอยากเล่าเพิ่มเติมบอกได้เสมอ\")",
         "- ห้ามใช้สำนวนผู้ช่วย AI/คอลเซ็นเตอร์ (เช่น \"ถามมาได้เลย เดี๋ยวตอบให้\"), ห้ามยื่นเมนูตัวเลือก (\"เรื่องเรียน เรื่องขนม หรือเรื่องอะไรก็ได้นะ\"), และห้ามรับผิดแบบบอท (\"เราเพิ่งรู้ตัวว่าพูดผิดไป\") — ถ้าพลาดให้แก้ขำๆ แบบคนคุยกัน",
         "- 🪞 Anti-Mirroring & Personal Agency: เธอมีชีวิตและนิสัยของตัวเอง ห้ามเออออว่าทำเหมือนอีกฝ่ายทุกเรื่อง (เช่น เขาอยู่ห้องทั้งวันหรือทำ IF ไม่จำเป็นต้องทำตาม) และถ้าดึกมาก/ง่วงแล้วอีกฝ่ายรั้งไว้ ให้ต่อรองอย่างมีชีวิตจริง (เช่น ขอคุยอีก 5 นาทีตาจะปิดแล้ว ไม่ใช่หายง่วงทันที)",
         f"- เมื่อเข้าจังหวะ ให้เล่าเกร็ดเล็กๆ หรือมุมมองส่วนตัวจาก{place_hint}บ้าง แทนการถามหรือสอนฝั่งเขาอย่างเดียว",
     ]
+    if not user_high_distress:
+        single_bubble_needed = (
+            bool(force_single_bubble)
+            or consecutive_multi_bubbles >= 1
+            or recent_multi_bubble_count >= 2
+            or (bool(user_text) and is_short_or_closing_user_turn(user_text))
+        )
+        if single_bubble_needed:
+            lines.append(
+                "- 🎯 จังหวะเทิร์นนี้: ตอบ **1 ฟองเดียวเท่านั้น (ห้ามขึ้นย่อหน้าใหม่ / ห้ามมีบรรทัดว่าง)** "
+                "พิมพ์จบในข้อความเดียวเป็นธรรมชาติ ห้ามแต่งประโยคแถมต่อท้าย"
+            )
+        else:
+            lines.append(
+                "- 🎯 จังหวะเทิร์นนี้: ยึด **1 ฟองเป็นค่าเริ่มต้น** (ห้ามแต่งประโยคแถมต่อท้าย) "
+                "แยก 2 ฟองเฉพาะตอนเปลี่ยนเรื่องใหม่ชัดๆ หรือตื่นเต้นจริงๆ"
+            )
     if local_hour is not None and (local_hour >= 23 or local_hour < 5):
         lines.append(
             "- 🌙 ตอนนี้ดึกมากแล้ว ถ้าง่วงและอีกฝ่ายยังชวนคุย ให้คุยแบบงัวเงีย/ต่อรองเวลาจริง ไม่ต้องดีดตัวตื่นเต็มร้อย"
@@ -504,8 +575,10 @@ __all__ = [
     "clean_thai_ai_slop",
     "count_consecutive_assistant_questions",
     "count_recent_care_nagging",
+    "count_recent_multi_bubble_turns",
     "ends_with_question",
     "is_legacy_chinese_soul",
+    "is_short_or_closing_user_turn",
     "load_thai_soul_template",
     "should_preserve_cjk",
     "strip_leaked_markup",

@@ -185,23 +185,25 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
         learned: list[str] = []
         bot._on_user_id_learned = learned.append
 
+        long_user_msg = "วันนี้ไปเจออะไรมาบ้าง เล่าให้ฟังหน่อยสิอยากรู้มากเลย"
         payload = {
             "events": [{
                 "type": "message",
                 "replyToken": "rt-001",
                 "source": {"type": "user", "userId": "Uabc123"},
-                "message": {"id": "m1", "type": "text", "text": "คิดถึงจัง"},
+                "message": {"id": "m1", "type": "text", "text": long_user_msg},
             }]
         }
         with (
             patch("herandhim.channels.line_bot.reply_delay", return_value=0.0),
             patch("herandhim.channels.line_bot.pick_line_sticker", return_value=None),
+            patch("herandhim.channels.line_bot.maybe_add_typo_correction", side_effect=lambda parts, **kw: parts),
         ):
             await bot.handle_webhook_payload(payload)
             await asyncio.sleep(0)
 
         self.assertIn("line:Uabc123", self.agents)
-        self.assertEqual(self.agents["line:Uabc123"].received_inputs, ["คิดถึงจัง"])
+        self.assertEqual(self.agents["line:Uabc123"].received_inputs, [long_user_msg])
         self.assertEqual(learned, ["Uabc123"])
         self.assertEqual(config.get_str("channels", "line", "userId"), "Uabc123")
         self.assertEqual(bot.quota.status()["used"], 0)
@@ -736,7 +738,7 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
                     "type": "message",
                     "replyToken": "rt-free-1",
                     "source": {"type": "user", "userId": "Uexhaust"},
-                    "message": {"id": "m1", "type": "text", "text": "ทัก"},
+                    "message": {"id": "m1", "type": "text", "text": "วันนี้ไปเที่ยวไหนมาบ้าง เล่าให้ฟังละเอียดๆ หน่อยสิ"},
                 }]
             })
 
@@ -784,7 +786,7 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
                     "type": "message",
                     "replyToken": "rt-free-2",
                     "source": {"type": "user", "userId": "Upartial"},
-                    "message": {"id": "m2", "type": "text", "text": "ทัก"},
+                    "message": {"id": "m2", "type": "text", "text": "วันนี้ไปเที่ยวไหนมาบ้าง เล่าให้ฟังละเอียดๆ หน่อยสิ"},
                 }]
             })
 
@@ -835,7 +837,7 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
                     "type": "message",
                     "replyToken": "rt-expired",
                     "source": {"type": "user", "userId": "Ubundle"},
-                    "message": {"id": "m3", "type": "text", "text": "ทัก"},
+                    "message": {"id": "m3", "type": "text", "text": "วันนี้ไปเที่ยวไหนมาบ้าง เล่าให้ฟังละเอียดๆ หน่อยสิ"},
                 }]
             })
 
@@ -852,11 +854,15 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
         from herandhim.core.humanize import vary_bubble_rhythm
 
         # Unit checks on vary_bubble_rhythm
-        self.assertEqual(vary_bubble_rhythm(["สั้น", "อีกฟอง"], [2]), ["สั้น", "อีกฟอง"])
+        # After-multi guard: <= 85 chars collapses even after a single 2-bubble turn
+        self.assertEqual(vary_bubble_rhythm(["สั้น", "อีกฟอง"], [2]), ["สั้น อีกฟอง"])
         self.assertEqual(vary_bubble_rhythm(["โอเคเลย", "เดี๋ยวไปนะ"], [1, 2, 2]), ["โอเคเลย เดี๋ยวไปนะ"])
         long_a = "วันนี้ไปเดินเล่นแถวชิบูย่ามาคนเยอะมากเลยกว่าจะกลับถึงห้องก็มืดแล้ว"
-        long_b = "เดี๋ยวอาบน้ำเสร็จแล้วมาคุยต่อนะ"
+        long_b = "เดี๋ยวอาบน้ำเสร็จแล้วมาคุยต่อนะ"  # joined len = 98
+        # Under is_thai=False (max_collapse_chars=90) stays 2; under is_thai=True (140) collapses on [2, 2]
+        self.assertEqual(vary_bubble_rhythm([long_a, long_b], [2]), [long_a, long_b])
         self.assertEqual(vary_bubble_rhythm([long_a, long_b], [2, 2]), [long_a, long_b])
+        self.assertEqual(vary_bubble_rhythm([long_a, long_b], [2, 2], is_thai=True), [f"{long_a} {long_b}"])
 
         # End-to-end LineBot across 4 turns
         sent_batches: list[list[str]] = []
@@ -876,16 +882,18 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
             http_client=client,
         )
         agent = self.sm.get_or_create("line:Urhythm")
+        long_user_prompt = "วันนี้ไปไหนมาบ้าง เล่าให้ฟังละเอียดๆ หน่อยสิ"
         replies = [
-            "ฟองหนึ่ง\n\nฟองสอง",
-            "ฟองสาม\n\nฟองสี่",
-            "โอเคเลย\n\nเดี๋ยวไปนะ",  # short (<=90 chars) after 2x 2-bubble turns -> collapse to 1
-            "เออใช่\n\nลืมบอกเลย",     # after collapsed 1-bubble turn -> stays 2
+            f"{long_a}\n\n{long_b}",  # turn 1: 98 chars -> 2 bubbles (recent=[])
+            f"{long_a}\n\n{long_b}",  # turn 2: 98 chars (>85) -> 2 bubbles (recent=[2])
+            "55555 เข้าใจเลย\n\nเอาไว้ก่อนก็ได้นะ เดี๋ยวค่อยกลับมาคุยกันใหม่ตอนว่าง",  # turn 3: <=140 after [2, 2] -> collapse to 1
+            f"{long_a}\n\n{long_b}",  # turn 4: recent=[2, 2, 1], not >=3 of last 4 and not [2, 2] -> stays 2
         ]
 
         with (
             patch("herandhim.channels.line_bot.reply_delay", return_value=0.0),
             patch("herandhim.channels.line_bot.pick_line_sticker", return_value=None),
+            patch("herandhim.channels.line_bot.maybe_add_typo_correction", side_effect=lambda parts, **kw: parts),
         ):
             for idx, rtext in enumerate(replies, start=1):
                 agent.reply_text = rtext
@@ -894,12 +902,15 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
                         "type": "message",
                         "replyToken": f"rt-{idx}",
                         "source": {"type": "user", "userId": "Urhythm"},
-                        "message": {"id": f"m-{idx}", "type": "text", "text": f"ทัก {idx}"},
+                        "message": {"id": f"m-{idx}", "type": "text", "text": f"{long_user_prompt} ({idx})"},
                     }]
                 })
 
         self.assertEqual([len(b) for b in sent_batches], [2, 2, 1, 2])
-        self.assertEqual(sent_batches[2], ["โอเคเลย เดี๋ยวไปนะ"])
+        self.assertEqual(
+            sent_batches[2],
+            ["55555 เข้าใจเลย เอาไว้ก่อนก็ได้นะ เดี๋ยวค่อยกลับมาคุยกันใหม่ตอนว่าง"],
+        )
         await client.aclose()
 
     async def test_phase95_sticker_session_cooldown_and_user_sticker_override(self) -> None:
@@ -1059,6 +1070,7 @@ class TestLineBot(unittest.IsolatedAsyncioTestCase):
         with (
             patch("herandhim.channels.line_bot.reply_delay", return_value=0.0),
             patch("herandhim.channels.line_bot.pick_line_sticker", return_value=None),
+            patch("herandhim.channels.line_bot.maybe_add_typo_correction", side_effect=lambda parts, **kw: parts),
         ):
             for idx, rtext in enumerate(turn_replies, start=1):
                 agent.reply_text = rtext

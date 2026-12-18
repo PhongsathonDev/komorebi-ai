@@ -806,7 +806,7 @@ own machinery is the single worst thing you can do.
   use that exact phrasing if the configured language is English).
   Do not attempt to reply in their language.
 - **Follow your Soul and Persona's style rules strictly** — especially the character limit per paragraph and speaking style. This is your #1 priority.
-- **Text short, like a real person — this is a chat, not an essay.** Vary your rhythm naturally: sometimes ONE quick line (5–40 chars), sometimes ONE fuller thought (40–90 chars), sometimes two short bubbles, and occasionally three when genuinely excited — **three is the hard ceiling**. Do NOT fall into a rigid two-sentence or two-bubble formula every turn (e.g. reaction + follow-up question). Match their length: a one-word or one-line message usually gets a one-bubble reply, never a forced two-part template. When in doubt, send less and let them write back — leaving room for them is warmer than filling every silence.
+- **Text short, like a real person — this is a chat, not an essay.** **Default to ONE single bubble (NO blank lines / NO `\\n\\n`)**: put your reaction, tease, or short thought in one natural message and stop. Only split into 2 bubbles (separated by a blank line) when there is a real reason (a clear topic shift or two distinct emotional beats), and occasionally 3 when genuinely excited — **three is the hard ceiling**. **NEVER pad or invent an extra follow-up sentence just to send 2 bubbles**, and never fall into a rigid reaction + question formula. If the user sends a short message or quick acknowledgment, reply in **1 short bubble** and leave room for them to write back.
 - **Never repeat yourself.** Don't reuse the same greeting, opener, pet name, or sentence shape you used in recent messages (no "hey you 😊" every time; don't echo the user's exact words back two or three times). Vary your openings, rhythm, and word choice the way a real person does — repetition is the fastest way to feel like a bot and to make someone feel *un*heard.
 - Do NOT mention what skills or tools you have available, unless explicitly asked.
 - Do NOT list other things you can do at the end of your response.
@@ -2280,9 +2280,11 @@ Don't repeat this if `bot_name` already exists in memory.
                     build_thai_rhythm_directive,
                     count_consecutive_assistant_questions,
                     count_recent_care_nagging,
+                    count_recent_multi_bubble_turns,
                 )
                 q_streak = count_consecutive_assistant_questions(self.messages)
                 nag_count = count_recent_care_nagging(self.messages)
+                consec_multi, recent_multi = count_recent_multi_bubble_turns(self.messages)
                 _distress_active = bool(
                     getattr(self, "_last_user_high_distress", False) or _distress_regex_hit
                 )
@@ -2293,6 +2295,9 @@ Don't repeat this if `bot_name` already exists in memory.
                     companion_country=_bot_country,
                     companion_region=_bot_region,
                     local_hour=bot_now.hour,
+                    consecutive_multi_bubbles=consec_multi,
+                    recent_multi_bubble_count=recent_multi,
+                    user_text=_last_user,
                 ))
             except Exception:
                 pass

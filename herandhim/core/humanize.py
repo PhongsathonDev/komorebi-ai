@@ -424,24 +424,79 @@ def has_strong_emoji_emotion(text: str, *, emotion: str = "") -> bool:
     return bool(_STRONG_EMOJI_TEXT_RE.search(text or ""))
 
 
+def _join_bubbles_clean(bubbles: list[str], *, is_thai: bool = False) -> str:
+    """Join multi-bubble text into one natural paragraph without duplicate trailing emojis."""
+    if not bubbles:
+        return ""
+    if len(bubbles) == 1:
+        return re.sub(r"[ \t]{2,}", " ", bubbles[0]).strip()
+    adjusted = list(bubbles)
+    if is_thai and ends_with_emoji(adjusted[-1]):
+        for i in range(len(adjusted) - 1):
+            if ends_with_emoji(adjusted[i]):
+                adjusted[i] = strip_trailing_emoji(adjusted[i])
+    joined = " ".join(p for p in adjusted if p)
+    return re.sub(r"[ \t]{2,}", " ", joined).strip()
+
+
+def sync_last_assistant_message(agent: Any, new_text: str) -> bool:
+    """Sync the latest non-tool assistant message in ``agent.messages`` and persist if supported."""
+    if agent is None or not new_text:
+        return False
+    msgs = getattr(agent, "messages", None)
+    if not isinstance(msgs, list):
+        return False
+    for msg in reversed(msgs):
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role == "user":
+            break
+        if role == "assistant" and not msg.get("tool_calls"):
+            msg["content"] = new_text
+            save_fn = getattr(agent, "_save", None)
+            if callable(save_fn):
+                try:
+                    save_fn()
+                except Exception:
+                    pass
+            return True
+    return False
+
+
 def vary_bubble_rhythm(
     parts: list[str],
     recent_bubble_counts: Sequence[int] | None,
     *,
-    max_collapse_chars: int = 90,
+    is_thai: bool = False,
+    user_short_turn: bool = False,
+    max_collapse_chars: int | None = None,
 ) -> list[str]:
-    """Break 2-bubble monotony by collapsing short multi-bubble replies to 1 bubble
-    when the previous 2 turns each sent 2+ bubbles."""
+    """Break 2-bubble monotony by collapsing multi-bubble replies to 1 bubble
+    under short-user, after-multi, streak, or rolling-ratio guards."""
     cleaned = [p.strip() for p in (parts or []) if p and p.strip()]
     if len(cleaned) <= 1:
         return cleaned
+    if any("```" in p for p in cleaned):
+        return cleaned
+
+    resolved_max_chars = (
+        int(max_collapse_chars)
+        if max_collapse_chars is not None
+        else (140 if is_thai else 90)
+    )
+    joined = _join_bubbles_clean(cleaned, is_thai=is_thai)
     recent = list(recent_bubble_counts or [])
-    if len(recent) >= 2 and recent[-1] >= 2 and recent[-2] >= 2:
-        if any("```" in p for p in cleaned):
-            return cleaned
-        joined = " ".join(cleaned)
-        if len(joined) <= max_collapse_chars:
-            return [joined]
+
+    if user_short_turn and len(joined) <= 110:
+        return [joined]
+    if recent and recent[-1] >= 2 and len(joined) <= 85:
+        return [joined]
+    if len(recent) >= 2 and recent[-1] >= 2 and recent[-2] >= 2 and len(joined) <= resolved_max_chars:
+        return [joined]
+    last4 = recent[-4:]
+    if sum(1 for c in last4 if c >= 2) >= 3 and len(joined) <= max(resolved_max_chars, 170):
+        return [joined]
     return cleaned
 
 
@@ -482,7 +537,7 @@ class DeliveryCadenceTracker:
         st = self._sessions.get(session_id)
         if st is None:
             st = {
-                "bubble_counts": deque(maxlen=3),
+                "bubble_counts": deque(maxlen=5),
                 "emoji_endings": deque(maxlen=3),
                 "turn_index": 0,
                 "last_sticker_turn": None,
@@ -646,4 +701,5 @@ __all__ = ["reply_delay", "is_cold_or_busy_pacing", "split_burst", "send_burst",
            "maybe_add_typo_correction", "pick_line_sticker",
            "ends_with_emoji", "strip_trailing_emoji", "has_strong_emoji_emotion",
            "vary_bubble_rhythm", "regulate_thai_trailing_emoji",
+           "sync_last_assistant_message",
            "DeliveryCadenceTracker", "reset_delivery_cadence"]

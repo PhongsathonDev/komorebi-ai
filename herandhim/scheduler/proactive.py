@@ -434,7 +434,8 @@ def _build_prompt(
         if extra_block:
             parts.append(extra_block)
         parts.append(
-            "像在微信上打字，每段10-50字，最多2-3段，用空行隔开。"
+            "像在微信上打字，默认发1段短消息（10-50字，不要用空行分段）；"
+            "只有明显换话题或很兴奋时才偶尔发2段。"
             "直接发消息内容，不要有任何前缀、解释或引号。"
         )
         return "\n".join(parts)
@@ -451,8 +452,8 @@ def _build_prompt(
         if extra_block:
             parts.append(extra_block)
         parts.append(
-            "พิมพ์ให้เหมือนแชท LINE/แชทจริง: ย่อหน้าละประมาณ 15–80 ตัวอักษร "
-            "สูงสุด 2–3 ย่อหน้า เว้นบรรทัดคั่นระหว่างฟอง "
+            "พิมพ์ให้เหมือนแชท LINE/แชทจริง: **ค่าเริ่มต้นคือส่ง 1 ฟองสั้นๆ จบในย่อหน้าเดียว (ห้ามเว้นบรรทัดว่าง `\\n\\n`)** "
+            "ประมาณ 15–80 ตัวอักษร (แยก 2 ฟองเฉพาะตอนเปลี่ยนจังหวะหรือมีเรื่องเล่าต่อจริงๆ ไม่ต้องแต่งประโยคแถม) "
             "ส่งเฉพาะเนื้อหาข้อความเลย ห้ามใส่คำนำ คำอธิบาย หรือเครื่องหมายคำพูด"
         )
         return "\n".join(parts)
@@ -468,8 +469,8 @@ def _build_prompt(
     if extra_block:
         parts.append(extra_block)
     parts.append(
-        "Text like you're on iMessage: each paragraph 15–90 characters, "
-        "at most 2–3 paragraphs separated by a blank line. "
+        "Text like you're on iMessage: default to 1 short paragraph (15–90 characters, no blank line); "
+        "only split into 2 paragraphs when genuinely shifting tone or adding a distinct thought. "
         "Output the message content directly — no prefix, no explanation, "
         "no quotes."
     )
@@ -828,6 +829,73 @@ class ProactiveMessenger:
         if channel == "line":
             return self._line_bot is not None and self._line_bot.quota.can_push(1)
         return self._telegram_bot is not None
+
+    def _prepare_line_proactive_text(
+        self,
+        chat_id: int | str,
+        text: str,
+        *,
+        agent: Any = None,
+    ) -> str:
+        """Collapse unnecessary multi-bubble proactive LINE text and sync history."""
+        if not text:
+            return text
+        try:
+            from collections import deque as _deque
+            from ..core.humanize import (
+                split_burst,
+                sync_last_assistant_message,
+                vary_bubble_rhythm,
+            )
+
+            parts = [p for p in split_burst(text) if p.strip()]
+            if len(parts) > 1:
+                recent: list[int] = []
+                tracker = getattr(self._line_bot, "_delivery_cadence", None)
+                sid = self._chat_session_id(chat_id, channel="line")
+                recent_fn = getattr(tracker, "recent_bubble_counts", None) if tracker is not None else None
+                if callable(recent_fn):
+                    raw_recent = recent_fn(sid)
+                    if isinstance(raw_recent, (list, tuple, _deque)):
+                        recent = [int(x) for x in raw_recent]
+                adjusted = vary_bubble_rhythm(
+                    parts,
+                    recent,
+                    is_thai=_lang.is_thai(),
+                    user_short_turn=True,
+                )
+                if len(adjusted) == 1:
+                    collapsed = adjusted[0]
+                    sync_last_assistant_message(agent, collapsed)
+                    return collapsed
+        except Exception:
+            pass
+        return text
+
+    def _record_line_proactive_cadence(self, chat_id: int | str, text: str) -> None:
+        """Record a sent proactive LINE message in the bot's DeliveryCadenceTracker."""
+        if self._line_bot is None:
+            return
+        try:
+            rec_fn = getattr(self._line_bot, "record_proactive_cadence", None)
+            if callable(rec_fn):
+                rec_fn(str(chat_id), text)
+                return
+            tracker = getattr(self._line_bot, "_delivery_cadence", None)
+            if tracker is not None and callable(getattr(tracker, "record_turn_delivery", None)):
+                from ..core.humanize import ends_with_emoji, split_burst
+
+                sid = self._chat_session_id(chat_id, channel="line")
+                parts = [p for p in split_burst(text) if p.strip()]
+                if callable(getattr(tracker, "begin_turn", None)):
+                    tracker.begin_turn(sid)
+                tracker.record_turn_delivery(
+                    sid,
+                    bubble_count=len(parts) if parts else 1,
+                    ended_with_emoji=bool(parts and ends_with_emoji(parts[-1])),
+                )
+        except Exception:
+            pass
 
     async def _deliver_text(self, channel: str, chat_id: int | str, text: str) -> bool:
         if channel == "line":
@@ -1210,21 +1278,21 @@ class ProactiveMessenger:
                 return (
                     f"ตอนนี้เป็น{weekday} เวลา {time_str}\n"
                     f"{candidate.prompt_hint}\n"
-                    "พิมพ์เหมือนแชท LINE คุยกับแฟนตามปกติ 1–2 ฟองสั้นๆ เว้นบรรทัดคั่น "
-                    "ส่งเฉพาะเนื้อหาข้อความเลย"
+                    "พิมพ์เหมือนแชท LINE คุยกับแฟนตามปกติ โดยค่าเริ่มต้นส่งแค่ 1 ฟองสั้นๆ จบในย่อหน้าเดียว (ไม่เว้นบรรทัดว่าง) "
+                    "แยก 2 ฟองเฉพาะตอนเปลี่ยนจังหวะจริงๆ ส่งเฉพาะเนื้อหาข้อความเลย"
                 )
             if _lang.is_chinese():
                 weekday = _WEEKDAYS_ZH[now.weekday()]
                 return (
                     f"现在是{weekday} {time_str}。\n"
                     f"{candidate.prompt_hint}\n"
-                    "像微信聊天一样自然发1-2段短消息，用空行隔开，不要前缀或解释。"
+                    "像微信聊天一样自然发1段短消息（默认不分段，仅在明显换话题时偶尔分2段），不要前缀或解释。"
                 )
             weekday = _WEEKDAYS_EN[now.weekday()]
             return (
                 f"It's {weekday} {time_str}.\n"
                 f"{candidate.prompt_hint}\n"
-                "Text naturally in 1–2 short paragraphs separated by a blank line. "
+                "Text naturally as 1 short paragraph by default (no blank line; split into 2 only for a genuine beat shift). "
                 "Output only the message content."
             )
         return _build_prompt(now, sentiment_ctx, agent=agent)
@@ -1557,7 +1625,11 @@ class ProactiveMessenger:
                     sent = False
 
             if not sent:
+                if channel == "line":
+                    text = self._prepare_line_proactive_text(chat_id, text, agent=agent)
                 sent = await self._deliver_text(channel, chat_id, text)
+                if sent and channel == "line":
+                    self._record_line_proactive_cadence(chat_id, text)
             if not sent:
                 logger.warning("[Proactive:%s] Delivery skipped or rejected for %s", channel, chat_id)
                 return False
@@ -1666,9 +1738,13 @@ class ProactiveMessenger:
             return False
 
         try:
+            if channel == "line":
+                text = self._prepare_line_proactive_text(chat_id, text, agent=agent)
             sent = await self._deliver_text(channel, chat_id, text)
             if not sent:
                 return False
+            if channel == "line":
+                self._record_line_proactive_cadence(chat_id, text)
             count = self._increment_count(channel)
             _pstate.record_sent(session_id, now=user_now)
             wl.mark_surfaced(wish.id)
